@@ -18,7 +18,7 @@ class Listener:
         try:
             SqlSyncJobRepository(self.sessions).submit('reconcile',None,reason,datetime.now(timezone.utc).replace(tzinfo=None))
         except RuntimeError as exc:
-            # 初始化前不提交普通核对，但保持监听以接收授权范围变化等事件。
+            # 初始化前不提交普通核对，收件入口也会跳过这一阶段的事件。
             # 由仓储在锁内判断状态，避免先查状态再提交的竞态。
             if str(exc) != 'INITIALIZATION_INCOMPLETE':
                 raise
@@ -32,7 +32,8 @@ class Listener:
 
     def receive(self,payload):
         result=receive(self.sessions,payload,self.settings.feishu_app_id,self.settings.feishu_tenant_key)
-        observe(self.sessions,'connected')
+        if result is not None:
+            observe(self.sessions,'connected')
         return result
 
 

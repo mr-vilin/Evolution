@@ -27,26 +27,44 @@ def test_listener_callback_only_inboxes_and_never_swallows_persistence_failure(s
     with sessions() as db: assert db.get(EventInbox,'e').status == 'queued'
 
 
-def test_listener_remains_available_before_initialization_and_resumes_reconcile(sessions):
+@pytest.mark.parametrize('event_type,obj', [
+    ('contact.user.updated_v3', {'user_id': 'u'}),
+    ('contact.department.deleted_v3', {'open_department_id': 'd'}),
+    ('contact.scope.updated_v3', {}),
+    ('contact.user.created_v3', {}),
+])
+def test_listener_discards_events_until_initialization_commits(sessions, event_type, obj):
     from app.feishu.listener import Listener
     from app.persistence.models import DatasetState
     with sessions.begin() as db:
-        db.get(DatasetState, 1).initialization_status = 'pending'
+        state = db.get(DatasetState, 1)
+        state.initialization_status = 'pending'
+        state.coverage_status = 'complete'
     listener = Listener(sessions, Settings(feishu_app_id='a', feishu_app_secret='s', feishu_tenant_key='t',
                                            feishu_reconcile_on_startup=True, feishu_reconcile_on_reconnect=True))
     listener.starting()
     listener.reconnected()
-    listener.receive({'header': {'event_id': 'before-init', 'event_type': 'contact.scope.updated_v3',
-                                 'app_id': 'a', 'tenant_key': 't'}, 'event': {}})
+    payload = {'header': {'event_id': 'before-init', 'event_type': event_type, 'app_id': 'a', 'tenant_key': 't'},
+               'event': {'object': obj}}
+    assert listener.receive(payload) is None
     with sessions() as db:
         assert list(db.scalars(select(SyncJob))) == []
-        assert db.get(EventInbox, 'before-init').status == 'queued'
-        assert db.get(SystemSetting, 'coverage_invalidated').value == 'true'
-        assert 'connected' in db.get(SystemSetting, 'feishu_connection_observation').value
+        assert db.get(EventInbox, 'before-init') is None
+        assert db.get(DatasetState, 1).coverage_status == 'complete'
+        assert db.get(SystemSetting, 'coverage_invalidated') is None
+        assert db.get(SystemSetting, 'feishu_last_event_received_at') is None
+
     with sessions.begin() as db:
         db.get(DatasetState, 1).initialization_status = 'complete'
+    payload['header']['event_id'] = 'after-init'
+    listener.receive(payload)
     listener.reconnected()
     with sessions() as db:
+        assert list(db.scalars(select(EventInbox.event_id))) == ['after-init']
+        status = 'queued' if obj or event_type == 'contact.scope.updated_v3' else 'failed'
+        assert db.get(EventInbox, 'after-init').status == status
+        if event_type == 'contact.scope.updated_v3':
+            assert db.get(SystemSetting, 'coverage_invalidated').value == 'true'
         assert len(list(db.scalars(select(SyncJob)))) == 1
 
 
