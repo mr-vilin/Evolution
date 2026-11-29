@@ -31,7 +31,10 @@ function setup(initialPath: string) {
     paths.push(url);
     const params = new URL(url, 'http://local').searchParams;
     if (url === '/admin/api/status') return Response.json({ data: { connection: { status: 'connected' } }, meta: {} });
-    if (url === '/admin/api/sync/events/event-1') return Response.json({ data: { ...event, payload }, meta: {} });
+    if (url === '/admin/api/sync/events/event-1') return Response.json({ data: {
+      ...event, payload, format_version: 2, changes: [{ field: 'custom_attrs.x', after: null },
+        { field: 'orders', before: [], after: [] }],
+    }, meta: {} });
     if (url.startsWith('/admin/api/sync/events?')) return Response.json({ data: [event], meta: { total_count: 1 } });
     if (params.get('object_type') === 'department') {
       return Response.json({ data: [{ ...record, id: 2, object_type: 'department', object_id: 'd1', object_name: '事件部门' }], meta: { total: 1 } });
@@ -56,6 +59,9 @@ it('变更记录跳转事件详情并按事件标识查人员和部门变更', a
   fireEvent.click(links[0]);
   await screen.findByText('基本信息');
   expect(screen.getByText('事件载荷')).toBeTruthy();
+  expect(screen.getByText('事件未提供')).toBeTruthy();
+  expect(screen.getByText('null')).toBeTruthy();
+  expect(screen.getAllByText('[]')).toHaveLength(2);
   expect(screen.getByText(/"user_id": "u1"/)).toBeTruthy();
   expect(screen.getByRole('button', { name: '复制事件载荷 JSON' })).toBeTruthy();
   await screen.findByText('事件员工');

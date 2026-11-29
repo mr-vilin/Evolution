@@ -42,7 +42,11 @@ def event_dispatcher(listener):
 
     def callback(data):
         # CustomizedEvent keeps the decoded business dictionary, including explicit nulls.
-        listener.receive({'header': vars(data.header), 'event': data.event})
+        try:
+            listener.receive({'header': vars(data.header), 'event': data.event})
+        except Exception:
+            # SDK 会记录回调异常的字符串；数据库异常可能包含绑定参数。
+            raise RuntimeError('CONTACT_EVENT_RECEIVE_FAILED') from None
 
     for name in EVENT_TYPES:
         builder.register_p2_customized_event(name, callback)

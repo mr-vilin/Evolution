@@ -7,7 +7,7 @@ import json
 from sqlalchemy import select
 
 from app.feishu.event_history import MASK
-from app.persistence.models import Department, Employee, EventInbox, SystemSetting
+from app.persistence.models import Department, Employee, EmployeeDepartment, EventInbox, SystemSetting
 from app.sync.collector import Candidate
 
 
@@ -15,15 +15,14 @@ def milliseconds(value):
     return int(value.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
-def event_clock_key(event):
-    kind = event.event_type.split('.')[1]
-    digest = sha256(event.object_id.encode()).hexdigest()
+def event_clock_key(kind, identifier):
+    digest = sha256(identifier.encode()).hexdigest()
     return f'contact_clock:{kind}:{digest}'
 
 
-def remember_event(db, event, stamp):
-    db.merge(SystemSetting(setting_key=event_clock_key(event),
-                           value=json.dumps([stamp, event.event_id])))
+def remember_event(db, kind, identifier, stamp, event_id=None):
+    db.merge(SystemSetting(setting_key=event_clock_key(kind, identifier),
+                           value=json.dumps([stamp, event_id])))
 
 
 @dataclass
@@ -41,10 +40,72 @@ def mapped_leader(db, value):
         return None
     if not isinstance(value, str):
         raise ValueError
-    rows = db.scalars(select(Employee.id).where(Employee.open_id == value).limit(2)).all()
-    if len(rows) != 1:
+    rows = db.scalars(select(Employee).where(Employee.open_id == value).limit(2)).all()
+    if len(rows) != 1 or rows[0].open_id != value:
         raise ValueError
-    return rows[0]
+    return rows[0].feishu_user_id
+
+
+def memberships(obj):
+    ids, orders = obj.get('department_ids'), obj.get('orders')
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+        return None
+    if not isinstance(orders, list) or not all(isinstance(item, dict) for item in orders):
+        return None
+    primary = [item.get('department_id') for item in orders if item.get('is_primary_dept') is True]
+    if len(primary) != 1 or primary[0] not in ids:
+        return None
+    return set(ids), primary[0]
+
+
+def prepare_memberships(db, update, row, before, after):
+    old, new = memberships(before), memberships(after)
+    if not old or not new:
+        return False
+    current = set(db.scalars(select(EmployeeDepartment.department_id).where(
+        EmployeeDepartment.employee_id == row.id)))
+    if (current, row.primary_department_id) not in (old, new):
+        return False
+    found = set(db.scalars(select(Department.id).where(Department.id.in_(new[0]), Department.status == 'active')))
+    if found != new[0]:
+        return False
+    update.candidate.employees[row.id] = {
+        'id': row.id, 'feishu_user_id': row.feishu_user_id, 'status': row.status,
+        'department_ids': sorted(new[0]), 'primary_department_id': new[1],
+    }
+    return True
+
+
+def preserve_detail_fields(db, event, candidate):
+    """详情接口可能因权限只返回部分事实，不用缺失键清空已有资料。"""
+    for (kind, identifier), provided in (candidate.detail_keys or {}).items():
+        model = Department if kind == 'department' else Employee
+        data = (candidate.departments if model is Department else candidate.employees).get(identifier)
+        if not data:
+            continue
+        row = db.get(model, identifier)
+        if row and row.id != identifier:
+            raise ValueError('FEISHU_ID_MISMATCH')
+        for field, source in [('job_title', 'job_title'), ('employee_no', 'employee_no'),
+                              ('open_id', 'open_id'), ('leader_user_id', 'leader_user_id'),
+                              ('permission_role_id', 'custom_attrs'), ('permission_role_name', 'custom_attrs'),
+                              ('store_attribute_id', 'custom_attrs'), ('store_attribute_name', 'custom_attrs')]:
+            if row and field in data and source not in provided:
+                data[field] = getattr(row, field)
+        if row and model is Employee:
+            readability = dict(data.get('field_readability') or {})
+            for field, value in readability.items():
+                if value != 'readable':
+                    data[field] = getattr(row, field)
+                    readability[field] = (row.field_readability or {}).get(field, value)
+            data['field_readability'] = readability
+        leader = data.get('leader_user_id')
+        needs_leader = identifier == event.object_id and 'leader_user_id' in event.payload.get('changed_fields', [])
+        if leader and not db.scalar(select(Employee.id).where(Employee.feishu_user_id == leader)) or (
+                needs_leader and 'leader_user_id' not in provided):
+            data['leader_user_id'] = row.leader_user_id if row else None
+            candidate.pending.append((kind, identifier))
+            candidate.pending_reasons[(kind, identifier)] = 'LEADER_UNRESOLVED'
 
 
 def event_update(db, event, state, now):
@@ -55,19 +116,21 @@ def event_update(db, event, state, now):
     model = Department if kind == 'department' else Employee
     object_id = event.object_id
     row = db.get(model, object_id)
+    if row and row.id != object_id:
+        return None
     stamp_text = str(payload['header'].get('create_time', ''))
     if not stamp_text.isascii() or not stamp_text.isdigit() or len(stamp_text) > 13:
         return None
     stamp = int(stamp_text)
     if not 0 < stamp <= milliseconds(now):
         return None
-    clock = db.get(SystemSetting, event_clock_key(event))
+    clock = db.get(SystemSetting, event_clock_key(kind, object_id))
     previous_before = {}
     if clock:
         last_stamp, last_id = json.loads(clock.value)
         if stamp <= last_stamp:
             return None
-        previous = db.get(EventInbox, last_id)
+        previous = db.get(EventInbox, last_id) if last_id else None
         if previous:
             previous_before = previous.payload.get('event', {}).get('old_object') or {}
     elif row and row.last_sync_at and stamp <= milliseconds(row.last_sync_at) + 999:
@@ -88,13 +151,18 @@ def event_update(db, event, state, now):
     inactive = status.get('is_deleted') is True if model is Department else (
         status.get('is_resigned') is True or status.get('is_exited') is True)
     if event.event_type.endswith('deleted_v3') or inactive:
-        if not row or object_id == '0' or not inactive and not event.event_type.endswith('deleted_v3'):
+        lifecycle_flags = ('is_deleted',) if model is Department else ('is_resigned', 'is_exited')
+        if (not row or object_id == '0'
+                or not inactive and any(key in status for key in lifecycle_flags)):
             return None
         update.deactivate = True
         update.fields = {'id': object_id, 'status': 'inactive'}
         if model is Employee:
             update.fields.update({key: status[key] for key in ('is_exited', 'is_resigned')
                                   if isinstance(status.get(key), bool)})
+            known = {key: 'readable' for key in ('is_exited', 'is_resigned') if key in update.fields}
+            if known:
+                update.fields['field_readability'] = {**(row.field_readability or {}), **known}
         return update
     fields = set(payload['changed_fields']) - {identity}
     if event.event_type.endswith('created_v3'):
@@ -116,6 +184,12 @@ def event_update(db, event, state, now):
     if not row or row.status != 'active' or row.sync_quality != 'complete':
         return None
     allowed = {'name', 'leader_user_id', 'parent_department_id' if model is Department else 'job_title'}
+    if model is Employee and fields & {'department_ids', 'orders'}:
+        if not prepare_memberships(db, update, row, before, after):
+            return None
+        fields -= {'department_ids', 'orders'}
+        if not fields:
+            return update
     if not fields or fields - allowed:
         return None
     for field in fields:

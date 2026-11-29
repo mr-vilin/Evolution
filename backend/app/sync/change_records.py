@@ -3,8 +3,9 @@ from collections import defaultdict
 
 from sqlalchemy import select
 
-from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, LoginIdentity, SyncJob
+from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, EventInbox, LoginIdentity, SyncJob
 from app.web import utc_datetime
+from app.feishu.event_history import masked
 
 
 SYNC_SOURCES = {'initialize', 'full', 'subtree', 'reconcile', 'event'}
@@ -154,9 +155,9 @@ def _record(logs, object_type, jobs, names, departments, executors, snapshots):
 
 
 def _attach_department_leaders(db, records):
-    changes = [change for record in records for change in record['changes']
+    changes = [(record, change) for record in records for change in record['changes']
                if change['field'] == 'leader_user_id']
-    identifiers = {change[side] for change in changes for side in ('before', 'after')
+    identifiers = {change[side] for _, change in changes for side in ('before', 'after')
                    if isinstance(change[side], str) and change[side]}
     if not identifiers:
         return
@@ -165,11 +166,12 @@ def _attach_department_leaders(db, records):
     )).all()
     summaries = {person.feishu_user_id: {'name': person.name, 'avatar_url': person.avatar_url} for person in people}
     summaries.update({person.id: {'name': person.name, 'avatar_url': person.avatar_url} for person in people})
-    for change in changes:
+    for record, change in changes:
         for side in ('before', 'after'):
             identifier = change[side]
             if isinstance(identifier, str) and identifier in summaries:
-                change[side + '_person'] = summaries[identifier]
+                person = summaries[identifier]
+                change[side + '_person'] = {**person, 'avatar_url': None} if record['event_id'] else person
 
 
 def organization_changes(db, *, object_type, object_id=None, event_id=None, keyword=None, source=None,
@@ -207,6 +209,16 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, keyw
         record = _record(logs, object_type, jobs, names, departments, executors, snapshots)
         if not record:
             continue
+        if record['event_id']:
+            private = {'mobile', 'email', 'avatar_url', 'join_time', 'employee_no'}
+            for item in record['changes']:
+                if item['field'] in private:
+                    for side in ('before', 'after'):
+                        item[side] = masked(item[side])
+            for item in record['raw_records']:
+                for side in ('before', 'after'):
+                    if item[side]:
+                        item[side] = {k: masked(v) if k in private else v for k, v in item[side].items()}
         if (source and record['source'] != source) or (action and record['action'] != action):
             continue
         if actor and actor.casefold() not in record['actor'].casefold():
@@ -228,7 +240,13 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, keyw
         rows = list(groups.values())
     start = (page - 1) * page_size
     result = rows[start:start + page_size]
+    records = [record for group in result for record in group['records']] if view == 'grouped' else result
+    event_ids = {record['event_id'] for record in records if record['event_id']}
+    if event_ids:
+        methods = dict(db.execute(select(EventInbox.event_id,
+            EventInbox.payload['processing']['method'].as_string()).where(EventInbox.event_id.in_(event_ids))).all())
+        for record in records:
+            record['event_method'] = methods.get(record['event_id'])
     if object_type == 'department':
-        records = [record for group in result for record in group['records']] if view == 'grouped' else result
         _attach_department_leaders(db, records)
     return {'data': result, 'meta': {'total': len(rows), 'page': page, 'page_size': page_size}}

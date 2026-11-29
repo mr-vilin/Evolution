@@ -28,6 +28,7 @@ def receive(sessions, payload, app_id, tenant_key):
     try:
         with sessions.begin() as db:
             now = datetime.now(timezone.utc)
+            row['payload']['received_precise'] = now.isoformat(timespec='microseconds')
             db.add(EventInbox(**row, attempts=0, received_at=now.replace(tzinfo=None)))
             db.flush()
             if row['event_type'] == 'contact.scope.updated_v3':

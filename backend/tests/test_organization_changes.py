@@ -176,7 +176,7 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
         ]:
             db.add(ChangeLog(object_type=object_type, object_id=object_id, source='feishu',
                              sync_source='event', event_id=event_id, before_data={'name': '旧名称'},
-                             after_data={'name': '新名称'}, committed_at=now))
+                             after_data={'name': '新名称', 'mobile': '12345678901'}, committed_at=now))
 
     app.dependency_overrides[get_admin_identity] = lambda: SimpleNamespace(open_id='admin')
     app.dependency_overrides[get_runtime] = lambda: SimpleNamespace(sessions=sqlite_sessions)
@@ -212,6 +212,7 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
             assert records['meta']['total'] == 1
             assert records['data'][0]['object_id'] == identifier
             assert records['data'][0]['event_id'] == 'e-older'
+            assert '12345678901' not in str(records)
         assert client.get('/admin/api/organization-changes',
                           params={'event_id': 'e-tie'}).json()['meta']['total'] == 0
     finally:

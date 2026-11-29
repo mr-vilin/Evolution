@@ -1,12 +1,13 @@
 import uuid
 import json
+import logging
 from datetime import datetime, timezone
 from sqlalchemy import delete, select, func
 from app.persistence.models import DatasetState, Department, Employee, EmployeeDepartment, SyncJob, SyncJobDetail, SyncStaging, ChangeLog, EventInbox, SystemSetting, WorkerLease, PendingFact, LoginIdentity, AdminSession
 from app.persistence.deletion import delete_checked
 from app.stores.service import StoreAdminService
 from app.capabilities.receipts import ReceiptRepository
-from app.sync.event_publication import event_update, milliseconds, remember_event
+from app.sync.event_publication import event_update, milliseconds, preserve_detail_fields, remember_event
 
 
 class PublicationChanged(Exception):
@@ -16,6 +17,9 @@ class PublicationChanged(Exception):
 class Publisher:
     def __init__(self, sessions, initialization_settings=None):
         self.sessions, self.initialization_settings = sessions, initialization_settings
+        from app.config import get_settings
+        settings = initialization_settings or get_settings()
+        self.detail_fields = {field.strip() for field in settings.feishu_event_detail_fields.split(',') if field.strip()}
 
     def publish(self, candidate, job_id=None, generation=None, event_id=None, owner=None, lease_generation=None, *, final=True, expected_revision=None):
         if not final and (candidate.full or event_id or not job_id):
@@ -39,7 +43,8 @@ class Publisher:
                 if expected_revision is not None and token != expected_revision:
                     raise PublicationChanged
                 if candidate is None:
-                    direct = event_update(db, event, state, now)
+                    if '*' not in self.detail_fields and self.detail_fields.isdisjoint(event.payload.get('changed_fields', [])):
+                        direct = event_update(db, event, state, now)
                     if direct is None:
                         return token
                     candidate = direct.candidate
@@ -68,6 +73,8 @@ class Publisher:
                 'sync_source': job.type if job else 'event' if event_id else None,
                 'executor_name': executor_name(db, job.requested_by) if job else '系统',
             }
+            if event and not direct:
+                preserve_detail_fields(db, event, candidate)
             candidate=self._defer_unresolved(db,candidate,now)
             if initializing:
                 validate_candidate(candidate)
@@ -195,8 +202,14 @@ class Publisher:
                     ReceiptRepository().finalize_job_in_session(db, job, now, changed_count=changed_count, allow_initial_epoch_transition=first_initialization)
             db.merge(SystemSetting(setting_key='contact_publication_revision',
                                    value=db.info['organization_change_context']['publication_id']))
-            if not direct:
+            if candidate.full:
                 db.merge(SystemSetting(setting_key='contact_last_snapshot_ms', value=str(milliseconds(now))))
+            elif not direct:
+                for kind, records in [('employee', candidate.employees), ('department', candidate.departments)]:
+                    for identifier in records:
+                        remember_event(db, kind, identifier, milliseconds(now))
+                for kind, identifier in candidate.pending:
+                    remember_event(db, kind, identifier, milliseconds(now))
             if event:
                 event.status = 'failed' if candidate.pending else 'succeeded'
                 event.attempts += 1
@@ -204,9 +217,13 @@ class Publisher:
                 event.payload = {**event.payload, 'processing': {'method': method,
                     'committed_at': now.isoformat() + 'Z' if changes else None}}
                 if direct:
-                    remember_event(db, event, direct.stamp)
+                    remember_event(db, direct.kind, event.object_id, direct.stamp, event.event_id)
                 if candidate.pending: event.payload={**event.payload,'error_code':'PENDING_VERIFICATION'}
                 db.merge(SystemSetting(setting_key='last_event_processed_at', value=now.isoformat()+'+00:00'))
+                result_status = event.status
+        if event_id:
+            logging.getLogger(__name__).info('contact.event_processed event_id=%s result=%s method=%s reason=%s',
+                event_id, result_status, method, 'pending_verification' if candidate.pending else 'verified')
 
     @staticmethod
     def _defer_unresolved(db,candidate,now):

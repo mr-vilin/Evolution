@@ -2,6 +2,7 @@
 import secrets
 import json
 import threading
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select
@@ -118,7 +119,9 @@ class Worker:
                 self.current_job = None
             return True
         with self.sessions() as db:
-            event = db.scalar(select(EventInbox).where(EventInbox.status == 'queued').order_by(EventInbox.received_at, EventInbox.event_id).limit(1))
+            event = db.scalar(select(EventInbox).where(EventInbox.status == 'queued').order_by(
+                EventInbox.received_at, EventInbox.payload['received_precise'].as_string(),
+                EventInbox.event_id).limit(1))
         if event:
             with self.sessions() as db:
                 state = db.get(DatasetState, 1)
@@ -136,9 +139,11 @@ class Worker:
                     candidate = self.collector.event(event.event_type, event.object_id)
                 self.publisher.publish(candidate, expected_revision=revision, **ownership)
             except PublicationChanged:
+                logging.getLogger(__name__).info('contact.event_retry event_id=%s reason=publication_changed', event.event_id)
                 return True  # 事件仍在队列，下次重新核对。
             except Exception:
                 self._fail_event(event.event_id)
+                logging.getLogger(__name__).warning('contact.event_failed event_id=%s reason=processing_failed', event.event_id)
             return True
         return False
 
