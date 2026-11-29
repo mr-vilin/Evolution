@@ -1,0 +1,80 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from '@umijs/max';
+import { Button, DatePicker, Input, Select, Space, Tooltip } from 'antd';
+import type { TableProps } from 'antd';
+import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
+import type { Dayjs } from 'dayjs';
+import { AdaptiveTableCard } from '../components/AdaptiveTableCard';
+import { CopyValue } from '../components/CopyValue';
+import { PageHeader } from '../components/PageHeader';
+import { ResourceState } from '../components/ResourceState';
+import { TableActionButton } from '../components/TableActionButton';
+import { formatTableTime } from '../components/SyncPresentation';
+import { eventDetailPath, eventStatuses, eventTypes, FeishuEventConnectionStatus, FeishuEventStatus, type FeishuEvent } from '../components/FeishuEventPresentation';
+import { query } from '../services/http';
+import { useResource } from '../services/useResource';
+
+const pageSize = 20;
+
+export default function FeishuEventsPage() {
+  const navigate = useNavigate();
+  const [eventType, setEventType] = useState<string>();
+  const [status, setStatus] = useState<string>();
+  const [time, setTime] = useState<[Dayjs, Dayjs] | null>(null);
+  const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [sort, setSort] = useState<'asc' | 'desc'>('desc');
+  const resource = useResource<FeishuEvent[]>('/admin/api/sync/events' + query({
+    page, limit: pageSize, event_type: eventType, status, keyword: keyword.trim(),
+    received_after: time?.[0].toISOString(), received_before: time?.[1].toISOString(), sort,
+  }), true);
+  const total = Number(resource.meta.total_count ?? 0);
+  useEffect(() => {
+    if (!resource.loading && resource.data && page > Math.max(1, Math.ceil(total / pageSize))) {
+      setPage(Math.max(1, Math.ceil(total / pageSize)));
+    }
+  }, [resource.loading, resource.data, total, page]);
+  const idCell = (value: string | null, label: string) => value
+    ? <Space size={4}><Tooltip title={value}><span style={{ overflowWrap: 'anywhere' }}>{value}</span></Tooltip><CopyValue label={label} value={value} /></Space>
+    : '-';
+  const columns: TableProps<FeishuEvent>['columns'] = [
+    { key: 'event_id', title: '事件 ID', width: 240, fixed: 'left', dataIndex: 'event_id', render: value => idCell(value, '事件 ID') },
+    { key: 'event_type', title: '事件类型', width: 180, dataIndex: 'event_type', render: value => eventTypes[value] ?? value },
+    { key: 'object_id', title: '对象 ID', width: 200, dataIndex: 'object_id', render: value => idCell(value, '对象 ID') },
+    { key: 'status', title: '处理状态', width: 120, dataIndex: 'status', render: value => <FeishuEventStatus status={value} /> },
+    { key: 'attempts', title: '尝试次数', width: 100, dataIndex: 'attempts' },
+    { key: 'error_code', title: '错误编码', width: 210, dataIndex: 'error_code', ellipsis: true, render: value => value || '-' },
+    { key: 'received_at', title: '接收时间', width: 180, dataIndex: 'received_at', sorter: true,
+      sortOrder: sort === 'asc' ? 'ascend' : 'descend', sortDirections: ['descend', 'ascend', 'descend'],
+      render: value => <span className="sync-caption">{formatTableTime(value)}</span> },
+    { key: 'actions', title: '操作', fixed: 'right', width: 96, render: (_, row) =>
+      <TableActionButton tooltip="查看详情" aria-label="查看详情" size="small" icon={<EyeOutlined />} onClick={() => navigate(eventDetailPath(row.event_id))} /> },
+  ];
+  const showTable = !resource.error && Boolean(resource.data?.length);
+  return <PageHeader className="sync-page" area="组织管理" title="飞书事件" description="查看已接收的飞书订阅事件及处理结果。">
+    <AdaptiveTableCard<FeishuEvent> title="事件记录" headerExtra={<FeishuEventConnectionStatus />}
+      rowKey="event_id" dataSource={resource.data ?? []} showTable={showTable} columns={columns}
+      pagination={{ current: page, pageSize, total, showSizeChanger: false, onChange: setPage }}
+      scroll={{ x: 1326 }}
+      onChange={(_, __, sorter, extra) => {
+        if (extra.action !== 'sort' || Array.isArray(sorter)) return;
+        setSort(sorter.order === 'ascend' ? 'asc' : 'desc');
+        setPage(1);
+      }}>
+      <div className="sync-toolbar">
+        <Space size={8} wrap>
+          <Select aria-label="事件类型" allowClear placeholder="全部事件类型" style={{ width: 180 }} value={eventType}
+            options={Object.entries(eventTypes).map(([value, label]) => ({ value, label }))} onChange={value => { setEventType(value); setPage(1); }} />
+          <Select aria-label="处理状态" allowClear placeholder="全部处理状态" style={{ width: 145 }} value={status}
+            options={Object.entries(eventStatuses).map(([value, item]) => ({ value, label: item.label }))} onChange={value => { setStatus(value); setPage(1); }} />
+          <DatePicker.RangePicker aria-label="接收时间" placeholder={['开始时间', '结束时间']} showTime value={time}
+            onChange={value => { setTime(value?.[0] && value?.[1] ? [value[0], value[1]] : null); setPage(1); }} />
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新事件" onClick={resource.reload} /></Tooltip>
+        </Space>
+        <Input.Search allowClear placeholder="搜索事件 ID 或对象 ID" value={keyword} maxLength={191}
+          onChange={event => { setKeyword(event.target.value); setPage(1); }} style={{ maxWidth: 260 }} />
+      </div>
+      {!showTable && <ResourceState {...resource} empty={!resource.data?.length}><span /></ResourceState>}
+    </AdaptiveTableCard>
+  </PageHeader>;
+}

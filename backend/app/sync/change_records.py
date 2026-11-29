@@ -172,13 +172,15 @@ def _attach_department_leaders(db, records):
                 change[side + '_person'] = summaries[identifier]
 
 
-def organization_changes(db, *, object_type, object_id=None, keyword=None, source=None,
+def organization_changes(db, *, object_type, object_id=None, event_id=None, keyword=None, source=None,
                          action=None, actor=None, committed_after=None, committed_before=None,
                          view='all', page=1, page_size=20):
     kinds = ('employee', 'membership') if object_type == 'employee' else ('department',)
     stmt = select(ChangeLog).where(ChangeLog.source == 'feishu', ChangeLog.object_type.in_(kinds))
     if object_id:
         stmt = stmt.where(ChangeLog.object_id == object_id)
+    if event_id:
+        stmt = stmt.where(ChangeLog.event_id == event_id)
     if committed_after:
         stmt = stmt.where(ChangeLog.committed_at >= committed_after)
     if committed_before:
