@@ -14,7 +14,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const record = {
   id: 1, object_id: 'u1', object_name: '测试员工', object_type: 'employee',
-  source: 'event', action: 'update', event_id: 'e1',
+  source: 'event', action: 'update', event_id: 'e1', event_method: 'detail',
   committed_at: '2026-11-27T01:00:00Z',
   changes: [
     { field: 'job_title', before: '专员', after: '主管' },
@@ -208,6 +208,7 @@ it('按对象查看使用主子表、共享差异和原始记录，独立历史�
   await user.click(screen.getByText('停用', { selector: '.ant-select-item-option-content' }));
   fireEvent.click(screen.getByText('按对象查看'));
   expect(await screen.findByText('记录总数', { selector: 'th' })).toBeTruthy();
+  expect(screen.queryByText('查看逐事件历史')).toBeNull();
   const groupedUrl = urls.filter(url => url.includes('view=grouped')).at(-1)!;
   expect(groupedUrl).toBeTruthy();
   expect(groupedUrl).not.toContain('source=');

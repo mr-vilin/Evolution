@@ -353,6 +353,7 @@ def patch_store(store_id: str, body: StoreChange, data_version: int, authorizati
 def list_organization_changes(
         object_type: str = Query('employee', pattern='^(employee|department)$'),
         object_id: str | None = Query(None, max_length=191),
+        event_id: str | None = Query(None, max_length=191),
         keyword: str | None = Query(None, max_length=255),
         source: str | None = Query(None, pattern='^(initialize|full|subtree|reconcile|event)$'),
         action: str | None = Query(None, pattern='^(create|update|deactivate|reactivate)$'),
@@ -369,7 +370,7 @@ def list_organization_changes(
         raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '开始时间不能晚于结束时间'})
     with runtime.sessions() as db:
         return organization_changes(
-            db, object_type=object_type, object_id=object_id, keyword=keyword, source=source,
+            db, object_type=object_type, object_id=object_id, event_id=event_id, keyword=keyword, source=source,
             action=action, actor=actor, view=view, page=page, page_size=page_size,
             committed_after=committed_after.astimezone(timezone.utc).replace(tzinfo=None) if committed_after else None,
             committed_before=committed_before.astimezone(timezone.utc).replace(tzinfo=None) if committed_before else None,
@@ -404,15 +405,85 @@ def change_logs(object_type: str | None = None, object_id: str | None = None, so
         return {"data": data, "meta": {"next_cursor": str(page[-1].id) if len(rows) > limit else None}}
 
 
+def _event_summary(row):
+    return {
+        'event_id': row.event_id, 'event_type': row.event_type, 'object_id': row.object_id,
+        'status': row.status, 'attempts': row.attempts, 'received_at': utc_datetime(row.received_at),
+        'error_code': row.payload.get('error_code'),
+    }
+
+
 @router.get('/sync/events')
-def list_events(status: str | None = None,limit: int=Query(100,ge=1,le=500),cursor: str | None=None,identity=Depends(get_admin_identity),runtime=Depends(get_runtime)):
+def list_events(
+        status: str | None = None, limit: int = Query(100, ge=1, le=500),
+        cursor: str | None = None, identity=Depends(get_admin_identity), runtime=Depends(get_runtime),
+        page: int | None = Query(None, ge=1), event_type: str | None = Query(None, max_length=128),
+        keyword: str | None = Query(None, max_length=191),
+        received_after: datetime | None = None, received_before: datetime | None = None,
+        sort: str = Query('desc', pattern='^(asc|desc)$'),
+        object_type: str | None = Query(None, pattern='^(employee|department)$'),
+        object_id: str | None = Query(None, max_length=191)):
+    from sqlalchemy import and_, func, or_
+    from app.persistence.models import Department, Employee, EventInbox
+    for boundary in (received_after, received_before):
+        if boundary is not None and boundary.tzinfo is None:
+            raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '接收时间必须包含时区'})
+    if received_after and received_before and received_after > received_before:
+        raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '开始时间不能晚于结束时间'})
+    with runtime.sessions() as db:
+        stmt = select(EventInbox)
+        if isinstance(object_type, str):
+            kind = 'user' if object_type == 'employee' else 'department'
+            stmt = stmt.where(EventInbox.event_type.startswith(f'contact.{kind}.'))
+        if isinstance(object_id, str):
+            stmt = stmt.where(EventInbox.object_id == object_id)
+        if status:
+            stmt = stmt.where(EventInbox.status == status)
+        if isinstance(event_type, str) and event_type:
+            stmt = stmt.where(EventInbox.event_type == event_type)
+        if isinstance(keyword, str) and keyword.strip():
+            prefix = keyword.strip()
+            stmt = stmt.where(or_(EventInbox.event_id.startswith(prefix, autoescape=True),
+                                  EventInbox.object_id.startswith(prefix, autoescape=True)))
+        if received_after:
+            stmt = stmt.where(EventInbox.received_at >= received_after.astimezone(timezone.utc).replace(tzinfo=None))
+        if received_before:
+            stmt = stmt.where(EventInbox.received_at <= received_before.astimezone(timezone.utc).replace(tzinfo=None))
+        summaries = stmt.add_columns(
+            func.coalesce(Employee.name, Department.name), Employee.avatar_url,
+        ).outerjoin(Employee, and_(
+            EventInbox.event_type.startswith('contact.user.'),
+            Employee.feishu_user_id == EventInbox.object_id,
+        )).outerjoin(Department, and_(
+            EventInbox.event_type.startswith('contact.department.'),
+            Department.feishu_department_id == EventInbox.object_id,
+        ))
+        if isinstance(page, int):
+            if cursor:
+                raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '不能同时使用页码和游标'})
+            total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+            order = (EventInbox.received_at.asc(), EventInbox.event_id.asc()) if sort == 'asc' else (EventInbox.received_at.desc(), EventInbox.event_id.desc())
+            rows = db.execute(summaries.order_by(*order).offset((page - 1) * limit).limit(limit)).all() if total else []
+            meta = {'total_count': total}
+        else:
+            if cursor:
+                summaries = summaries.where(EventInbox.event_id > cursor)
+            rows = db.execute(summaries.order_by(EventInbox.event_id).limit(limit + 1)).all()
+            meta = {'next_cursor': rows[limit - 1][0].event_id if len(rows) > limit else None}
+        return {'data': [{**_event_summary(event), 'object_name': name, 'object_avatar_url': avatar}
+                         for event, name, avatar in rows[:limit]], 'meta': meta}
+
+
+@router.get('/sync/events/{event_id}')
+def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depends(get_runtime)):
     from app.persistence.models import EventInbox
     with runtime.sessions() as db:
-        stmt=select(EventInbox).order_by(EventInbox.event_id).limit(limit+1)
-        if status: stmt=stmt.where(EventInbox.status==status)
-        if cursor: stmt=stmt.where(EventInbox.event_id>cursor)
-        rows=list(db.scalars(stmt)); page=rows[:limit]
-        return {'data':[{'event_id':r.event_id,'event_type':r.event_type,'object_id':r.object_id,'status':r.status,'attempts':r.attempts,'received_at':utc_datetime(r.received_at),'error_code':r.payload.get('error_code')} for r in page],'meta':{'next_cursor':page[-1].event_id if len(rows)>limit else None}}
+        row = db.get(EventInbox, event_id)
+        if row is None:
+            raise HTTPException(404, {'code': 'EVENT_NOT_FOUND', 'message': '飞书事件不存在'})
+        from app.feishu.event_history import event_detail
+        from app.admin.event_directory import event_directory
+        return {'data': {**_event_summary(row), **event_detail(row.payload), **event_directory(db, row)}, 'meta': {}}
 
 
 @router.post('/sync/events/{event_id}/retry',status_code=202)

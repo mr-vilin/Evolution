@@ -3,7 +3,7 @@ from collections import defaultdict
 
 from sqlalchemy import select
 
-from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, LoginIdentity, SyncJob
+from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, EventInbox, LoginIdentity, SyncJob
 from app.web import utc_datetime
 
 
@@ -154,9 +154,9 @@ def _record(logs, object_type, jobs, names, departments, executors, snapshots):
 
 
 def _attach_department_leaders(db, records):
-    changes = [change for record in records for change in record['changes']
+    changes = [(record, change) for record in records for change in record['changes']
                if change['field'] == 'leader_user_id']
-    identifiers = {change[side] for change in changes for side in ('before', 'after')
+    identifiers = {change[side] for _, change in changes for side in ('before', 'after')
                    if isinstance(change[side], str) and change[side]}
     if not identifiers:
         return
@@ -165,20 +165,23 @@ def _attach_department_leaders(db, records):
     )).all()
     summaries = {person.feishu_user_id: {'name': person.name, 'avatar_url': person.avatar_url} for person in people}
     summaries.update({person.id: {'name': person.name, 'avatar_url': person.avatar_url} for person in people})
-    for change in changes:
+    for record, change in changes:
         for side in ('before', 'after'):
             identifier = change[side]
             if isinstance(identifier, str) and identifier in summaries:
-                change[side + '_person'] = summaries[identifier]
+                person = summaries[identifier]
+                change[side + '_person'] = person
 
 
-def organization_changes(db, *, object_type, object_id=None, keyword=None, source=None,
+def organization_changes(db, *, object_type, object_id=None, event_id=None, keyword=None, source=None,
                          action=None, actor=None, committed_after=None, committed_before=None,
                          view='all', page=1, page_size=20):
     kinds = ('employee', 'membership') if object_type == 'employee' else ('department',)
     stmt = select(ChangeLog).where(ChangeLog.source == 'feishu', ChangeLog.object_type.in_(kinds))
     if object_id:
         stmt = stmt.where(ChangeLog.object_id == object_id)
+    if event_id:
+        stmt = stmt.where(ChangeLog.event_id == event_id)
     if committed_after:
         stmt = stmt.where(ChangeLog.committed_at >= committed_after)
     if committed_before:
@@ -226,7 +229,13 @@ def organization_changes(db, *, object_type, object_id=None, keyword=None, sourc
         rows = list(groups.values())
     start = (page - 1) * page_size
     result = rows[start:start + page_size]
+    records = [record for group in result for record in group['records']] if view == 'grouped' else result
+    event_ids = {record['event_id'] for record in records if record['event_id']}
+    if event_ids:
+        methods = dict(db.execute(select(EventInbox.event_id,
+            EventInbox.payload['processing']['method'].as_string()).where(EventInbox.event_id.in_(event_ids))).all())
+        for record in records:
+            record['event_method'] = methods.get(record['event_id'])
     if object_type == 'department':
-        records = [record for group in result for record in group['records']] if view == 'grouped' else result
         _attach_department_leaders(db, records)
     return {'data': result, 'meta': {'total': len(rows), 'page': page, 'page_size': page_size}}

@@ -13,7 +13,8 @@ import { RawChangeDiff, type RawRecord } from '../components/RawChangeDiff';
 import { CopyValue } from '../components/CopyValue';
 import { TableActionButton } from '../components/TableActionButton';
 import { useResource } from '../services/useResource';
-import { EventConnectionStatus, formatTableTime, syncTypes } from '../components/SyncPresentation';
+import { formatTableTime, syncTypes } from '../components/SyncPresentation';
+import { eventDetailPath, FeishuEventConnectionStatus } from '../components/FeishuEventPresentation';
 
 type ObjectType = 'employee' | 'department';
 type View = 'all' | 'grouped';
@@ -106,7 +107,7 @@ function ChangeDetails({ record }: { record: OrganizationChange }) {
     ]} />;
 }
 
-function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectType; objectId?: string; initialView: View }) {
+function LogsView({ objectType, objectId, eventId, initialView }: { objectType?: ObjectType; objectId?: string; eventId?: string; initialView: View }) {
   const navigate = useNavigate();
   const [type, setType] = useState<ObjectType>(objectType ?? 'employee');
   const [view, setView] = useState<View>(initialView);
@@ -117,10 +118,9 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
   const [rawSelected, setRawSelected] = useState<OrganizationChange | null>(null);
   const [expanded, setExpanded] = useState<React.Key[]>([]);
   const [groupExpanded, setGroupExpanded] = useState<React.Key[]>([]);
-  const status = useResource<{ connection?: { status: string; last_event_received_at?: string | null } }>('/admin/api/status', true);
   const currentView = objectId ? 'all' : view;
   const resource = useResource<(OrganizationChange | ChangeGroup)[]>('/admin/api/organization-changes' + query({
-    object_type: type, object_id: objectId, view: currentView, page, page_size: 20, ...filters,
+    object_type: type, object_id: objectId, event_id: eventId, view: currentView, page, page_size: 20, ...filters,
     keyword: objectId ? undefined : filters.keyword,
     source: currentView === 'grouped' ? undefined : filters.source,
     action: currentView === 'grouped' ? undefined : filters.action,
@@ -128,10 +128,6 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
   const groups = (resource.data ?? []).filter((row): row is ChangeGroup => 'records' in row);
   const records = (resource.data ?? []).filter((row): row is OrganizationChange => 'changes' in row);
   const total = Number(resource.meta.total ?? 0);
-  useEffect(() => {
-    const timer = window.setInterval(status.reload, 30000);
-    return () => clearInterval(timer);
-  }, [status.reload]);
   useEffect(() => {
     if (!resource.loading && resource.data && page > Math.max(1, Math.ceil(total / 20))) setPage(Math.max(1, Math.ceil(total / 20)));
   }, [resource.loading, resource.data, page, total]);
@@ -151,8 +147,12 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
     </Space>;
   }
   const recordColumns: NonNullable<TableProps<OrganizationChange>['columns']> = [
-    { key: 'source', title: '变更来源', width: 200, dataIndex: 'source', render: (_, row) => row.job_id ? <Button type="link" style={{ padding: 0, height: 'auto' }} onClick={() => navigate('/sync/jobs/' + encodeURIComponent(row.job_id!))}>{sources[row.source ?? ''] ?? '历史来源待核实'}</Button>
-        : <span>{sources[row.source ?? ''] ?? '历史来源待核实'}</span> },
+    { key: 'source', title: '变更来源', width: 200, dataIndex: 'source', render: (_, row) => {
+      const label = sources[row.source ?? ''] ?? '历史来源待核实';
+      const target = row.source === 'event' ? (row.event_id && !eventId ? eventDetailPath(row.event_id) : undefined)
+        : row.job_id ? '/sync/jobs/' + encodeURIComponent(row.job_id) : undefined;
+      return target ? <Button type="link" style={{ padding: 0, height: 'auto' }} onClick={() => navigate(target)}>{label}</Button> : <span>{label}</span>;
+    } },
     { key: 'action', title: '变更类型', width: 120, dataIndex: 'action', render: value => <Tag color={actionColors[value]} variant="filled">{actions[value] ?? value}</Tag> },
     { key: 'actor', title: '执行人', dataIndex: 'actor', width: 160, render: (_, row) => row.actor_is_user ? <EmployeeIdentity name={row.actor} avatar={row.actor_avatar_url} /> : row.actor || '-' },
     { key: 'time', title: '变更时间', width: 180, dataIndex: 'committed_at', render: value => <span className="sync-caption">{formatTableTime(value)}</span> },
@@ -201,15 +201,13 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
       dataSource={group.records.slice(0, 5)} size="small" pagination={false} scroll={{ x: 760 }}
       expandable={{ ...expandable, expandedRowKeys: expanded.filter(key => group.records.some(record => record.id === key)) }} />,
   };
-  const connection = status.data?.connection;
-  const connectionStatus = <Space size={8} wrap><span>飞书事件连接状态</span>{connection ? <Tooltip title={'最近事件接收时间：' + formatTableTime(connection.last_event_received_at)} trigger={['hover', 'focus']}><span tabIndex={0}><EventConnectionStatus status={connection.status} /></span></Tooltip> : <span>{status.error ? '读取失败' : '-'}</span>}</Space>;
   const toolbar = <div className="sync-toolbar">
     <Space size={8} wrap>
       {!objectId && <Select aria-label="对象类型" value={type} style={{ width: 110 }} options={options({ employee: '人员', department: '部门' })}
         onChange={value => { setType(value); setPage(1); setExpanded([]); setGroupExpanded([]); }} />}
       {currentView === 'all' && <>
-        <Select aria-label="变更来源" allowClear placeholder="全部变更来源" style={{ width: 160 }} options={options(sources)} value={filters.source}
-          onChange={value => changeFilters({ ...filters, source: value })} />
+        {!eventId && <Select aria-label="变更来源" allowClear placeholder="全部变更来源" style={{ width: 160 }} options={options(sources)} value={filters.source}
+          onChange={value => changeFilters({ ...filters, source: value })} />}
         <Select aria-label="变更类型" allowClear placeholder="全部变更类型" style={{ width: 145 }} options={options(actions)} value={filters.action}
           onChange={value => changeFilters({ ...filters, action: value })} />
       </>}
@@ -224,7 +222,7 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
         onChange={event => { setKeyword(event.target.value); changeFilters({ ...filters, keyword: event.target.value.trim() }); }} style={{ maxWidth: 240 }} />}
     </Space>
   </div>;
-  const tabs = objectId ? undefined : [{ key: 'all', tab: '全部记录' }, { key: 'grouped', tab: '按对象查看' }];
+  const tabs = objectId || eventId ? undefined : [{ key: 'all', tab: '全部记录' }, { key: 'grouped', tab: '按对象查看' }];
   function changeView(key: string) {
     setView(key === 'grouped' ? 'grouped' : 'all');
     changePage(1);
@@ -232,16 +230,15 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
   const pagination = { current: page, pageSize: 20, total, showSizeChanger: false, onChange: changePage };
   const tableState = <ResourceState {...resource} empty={!resource.data?.length}><span /></ResourceState>;
   const showTable = !resource.error && Boolean(currentView === 'grouped' ? groups.length : records.length);
-  const tabExtra = tabs ? { right: connectionStatus } : undefined;
-  return <PageHeader className="logs-list-page" area="组织管理" title={objectId ? '对象变更记录' : '变更记录'}
-    description={objectId ? '查看该对象的完整同步变更记录。' : '查看飞书组织数据已提交的变更。'}>
+  const tabExtra = tabs ? { right: <FeishuEventConnectionStatus /> } : undefined;
+  const content = <>
     {currentView === 'grouped'
       ? <AdaptiveTableCard<ChangeGroup> tabList={tabs} tabBarExtraContent={tabExtra} activeTabKey={view} onTabChange={changeView}
         rowKey="object_id" dataSource={groups} showTable={showTable} columns={groupColumns}
         pagination={pagination} scroll={{ x: 640 }} expandable={groupExpandable}>
         {toolbar}{!showTable && tableState}
       </AdaptiveTableCard>
-      : <AdaptiveTableCard<OrganizationChange> title={objectId ? '对象历史' : undefined} tabList={tabs}
+      : <AdaptiveTableCard<OrganizationChange> title={eventId ? '关联变更记录' : objectId ? '对象历史' : undefined} tabList={tabs}
         tabBarExtraContent={tabExtra} activeTabKey={view} onTabChange={changeView}
         headerExtra={objectId ? <Button onClick={() => navigate('/logs' + query({ object_type: type, view: initialView === 'grouped' ? 'grouped' : undefined }))}>返回列表</Button> : undefined}
         rowKey="id" dataSource={records} showTable={showTable} columns={allColumns}
@@ -257,7 +254,13 @@ function LogsView({ objectType, objectId, initialView }: { objectType?: ObjectTy
       </Space>}
       <RawChangeDiff key={rawSelected?.id} records={rawSelected?.raw_records ?? []} />
     </Modal>
-  </PageHeader>;
+  </>;
+  return eventId ? content : <PageHeader className="logs-list-page" area="组织管理" title={objectId ? '对象变更记录' : '变更记录'}
+    description={objectId ? '查看该对象的完整同步变更记录。' : '查看飞书组织数据已提交的变更。'}>{content}</PageHeader>;
+}
+
+export function EventOrganizationChanges({ eventId }: { eventId: string }) {
+  return <LogsView eventId={eventId} initialView="all" />;
 }
 
 export function LogsPage() {

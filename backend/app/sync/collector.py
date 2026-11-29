@@ -16,6 +16,7 @@ class Candidate:
     collection_started_at: str | None = None
     initialization_proof: dict | None = None
     pending_reasons: dict = field(default_factory=dict)
+    detail_keys: dict | None = None
 
 
 def _custom_value(raw, field_id, allow_text=False):
@@ -217,9 +218,11 @@ class Collector:
                 departments_total=departments if known else None,
                 employees_total=employees if phase == 'collected' else self.discovered_employees if known else None)
 
-    def _department(self,identifier):
+    def _department(self,identifier,detail_keys=None):
         raw=self.api.detail('department',identifier)
         if raw.get('open_department_id')!=identifier:raise RuntimeError('FEISHU_ID_MISMATCH')
+        if detail_keys is not None:
+            detail_keys[('department', identifier)] = set(raw)
         return normalize_department(raw)
 
     def collect(self, root=None, previous_departments=(), previous_users=()):
@@ -269,6 +272,8 @@ class Collector:
         try:
             raw=self.api.detail('user',identifier)
             if raw.get('user_id')!=identifier: raise RuntimeError('FEISHU_ID_MISMATCH')
+            if result.detail_keys is not None:
+                result.detail_keys[('employee', identifier)] = set(raw)
             result.employees[identifier] = normalize_user(raw, self.custom_mappings, self.employee_type_options)
         except (RuntimeError, KeyError, TypeError) as exc:
             result.pending.append(("employee", identifier))
@@ -295,12 +300,12 @@ class Collector:
                 result.pending.append(("department", identifier))
 
     def event(self, event_type, identifier):
-        result = Candidate()
+        result = Candidate(detail_keys={})
         if ".user." in event_type:
             self._user(result, identifier)
         else:
             try:
-                result.departments[identifier] = self._department(identifier)
+                result.departments[identifier] = self._department(identifier, result.detail_keys)
             except RuntimeError:
                 result.pending.append(("department", identifier))
         self._ancestors(result)

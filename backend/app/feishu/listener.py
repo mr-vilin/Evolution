@@ -1,5 +1,4 @@
 """SDK 1.7.3 同步长连接独立进程。回调仅校验和短事务入箱。"""
-import json
 from datetime import datetime, timezone
 from app.feishu.events import receive, EVENT_TYPES
 from app.feishu.health import observe, start_event_monitor
@@ -37,6 +36,23 @@ class Listener:
         return result
 
 
+def event_dispatcher(listener):
+    import lark_oapi as lark
+    builder = lark.EventDispatcherHandler.builder('', '')
+
+    def callback(data):
+        # CustomizedEvent keeps the decoded business dictionary, including explicit nulls.
+        try:
+            listener.receive({'header': vars(data.header), 'event': data.event})
+        except Exception:
+            # SDK 会记录回调异常的字符串；数据库异常可能包含绑定参数。
+            raise RuntimeError('CONTACT_EVENT_RECEIVE_FAILED') from None
+
+    for name in EVENT_TYPES:
+        builder.register_p2_customized_event(name, callback)
+    return builder.build()
+
+
 def main():
     from app.config import get_settings
     from app.dependencies import get_runtime
@@ -47,13 +63,7 @@ def main():
     bind_connection(runtime.sessions,settings.feishu_app_id,settings.feishu_tenant_key)
     import lark_oapi as lark
     listener=Listener(runtime.sessions,settings)
-    def callback(data):
-        # SDK 模型序列化后提取白名单字段，绝不在此执行远程查询。
-        listener.receive(json.loads(lark.JSON.marshal(data)))
-    builder=lark.EventDispatcherHandler.builder('','')
-    for name in EVENT_TYPES:
-        getattr(builder,'register_p2_'+name.replace('.','_'))(callback)
-    client=lark.ws.Client(settings.feishu_app_id,settings.feishu_app_secret.get_secret_value(),event_handler=builder.build(),log_level=lark.LogLevel.ERROR)
+    client=lark.ws.Client(settings.feishu_app_id,settings.feishu_app_secret.get_secret_value(),event_handler=event_dispatcher(listener),log_level=lark.LogLevel.ERROR)
     client.on_reconnecting=listener.reconnecting
     client.on_reconnected=listener.reconnected
     listener.starting()

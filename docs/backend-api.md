@@ -60,9 +60,12 @@
 
 worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、任务租约世代与发布事务防止过期 worker 覆盖数据。失败采集最多自动执行五次，间隔从 30 秒开始指数退避；达到上限后可由管理接口重试。所有全量任务均回查旧对象，子树任务也回查先前子树内已移动对象；缺失或不可读的详情保留旧事实并标记 `pending_verification`，不猜测离职或删除。
 
-- `GET /admin/api/sync/events?status=&limit=&cursor=`：事件可见性接口，返回 `event_id/event_type/object_id/status/attempts/received_at/error_code`，不返回原始载荷。事件按 ID 稳定分页。
+- `GET /admin/api/sync/events?status=&limit=&cursor=`：事件可见性接口，返回 `event_id/event_type/object_id/status/attempts/received_at/error_code`，不返回原始载荷。事件按 ID 稳定分页。管理端页码模式使用 page（从 1 开始）和 limit，支持 event_type、status、keyword（事件或对象 ID 前缀）、received_after、received_before（含时区）以及 sort=asc|desc（默认 desc），按接收时间和事件 ID 稳定排序，返回 meta.total_count。页码与 cursor 互斥。
+- 列表另支持 `object_type=employee|department` 和精确匹配的 `object_id`，总数按事件 ID 统计。
+- `GET /admin/api/sync/events/{event_id}` 需要管理员会话。版本 2 返回首次投递的脱敏正文、字段差异及处理方式。差异项省略的 before 或 after 表示该侧未提供，显式 null 和空数组按原类型返回。自定义字段按 ID 对齐。版本 1 展示旧收件箱摘要。不存在的事件返回 404 EVENT_NOT_FOUND。
 - `POST /admin/api/sync/events/{event_id}/retry`：CSRF 保护；有对象 ID 的失败事件重新排队，返回 202 并事务审计；缺失对象 ID 或非失败状态返回 `409 EVENT_NOT_RETRYABLE`。字段缺失事件和待核实事件不会静默丢弃。
-- 事件处理每次回查当前详情，迟到删除事件不能覆盖已恢复的有效详情。详情不可读时保留业务事实；事件标 failed 并显示 `PENDING_VERIFICATION`，可重试，日核对仍会回查旧记录。
+- 已核实的姓名、职位、部门名称、负责人和完整关系可以在发布事务内直接更新。可识别的离职和部门删除沿用关系停用和会话撤销流程。员工建档需要从详情取得可读手机号，事件证据仅保存手机号脱敏标记。缺失信息、旧版事件、迟到或冲突触发详情核对。待核对对象保留已知资料，事件可重试。权限范围变化触发全量核对。
+- `processing.method` 区分 event（事件直更）、detail（详情回查）、reconcile（全量核对）。有实际更新时，`processing.committed_at` 记录本地生效时间。关联变更接口按实际发布返回结果，手机号、邮箱等值由服务端脱敏。worker 配置 `FEISHU_EVENT_DETAIL_FIELDS` 可按飞书字段名恢复详情回查，多个字段以逗号分隔，`*` 对全部事件生效。
 
 ### 连接与每日核对
 
@@ -100,7 +103,7 @@ worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、
 
 ### 日志与安全设置
 
-- `GET /admin/api/organization-changes`：组织变更专用查询，沿用管理员会话认证。必选单一对象类型 `employee|department`（默认 employee），可按 `object_id/keyword/source/action/actor/committed_after/committed_before` 查询。来源可选 `initialize|full|subtree|reconcile|event`，操作可选 `create|update|deactivate|reactivate`。时间需要带时区。按提交时间、日志 ID 倒序，`page` 从 1 开始，`page_size` 默认 20、上限 100。全部视图 `view=all` 返回对象名称、任务或事件 ID、来源、执行人、变更类型及 changes 字段差异，并附 department_change（完整有效部门前后集合及主部门标记）、raw_records（关联原始变更前后 JSON）和执行人头像信息。部门负责人字段 `leader_user_id` 的差异保留原始 ID，并在数据库存在对应人员时附加 `before_person` 或 `after_person`，各包含当前人员姓名 `name` 和可空头像地址 `avatar_url`；`view=grouped` 以对象 ID 分组，返回每组 total、最近五条 records，按最近变更时间倒序。两种视图均通过 meta.total 返回分页总数。无法确定的历史来源返回 null。员工关系记录合并为员工变更，查询忽略仅涉及同步质量等内部状态的记录。
+- `GET /admin/api/organization-changes`：组织变更专用查询，沿用管理员会话认证。必选单一对象类型 `employee|department`（默认 employee），可按 `object_id/event_id/keyword/source/action/actor/committed_after/committed_before` 查询；event_id 精确匹配，用于在飞书事件详情中查询关联组织变更。来源可选 `initialize|full|subtree|reconcile|event`，操作可选 `create|update|deactivate|reactivate`。时间需要带时区。按提交时间、日志 ID 倒序，`page` 从 1 开始，`page_size` 默认 20、上限 100。全部视图 `view=all` 返回对象名称、任务或事件 ID、来源、执行人、变更类型及 changes 字段差异，并附 department_change（完整有效部门前后集合及主部门标记）、raw_records（关联原始变更前后 JSON）和执行人头像信息。部门负责人字段 `leader_user_id` 的差异保留原始 ID，并在数据库存在对应人员时附加 `before_person` 或 `after_person`，各包含当前人员姓名 `name` 和可空头像地址 `avatar_url`；`view=grouped` 以对象 ID 分组，返回每组 total、最近五条 records，按最近变更时间倒序。两种视图均通过 meta.total 返回分页总数。无法确定的历史来源返回 null。员工关系记录合并为员工变更，查询忽略仅涉及同步质量等内部状态的记录。
 - `GET /admin/api/change-logs`：参数 `object_type/object_id/source/job_id/actor/action/committed_after/committed_before/limit` 与数字文本 `cursor`。响应 `meta.next_cursor` 统一为 `string|null`，后续请求可直接传回；不返回 JSON 数字游标。`action=create|update|delete` 根据 before/after 是否为空分类；事实从 active 改 inactive 仍为 update。时间必须带时区，转换为 UTC 后按包含边界过滤；返回 before/after、action、actor、job_id 和 committed_at。
 - `GET /admin/api/admin-allowlist`；`POST /admin/api/admin-allowlist` body `{"open_id":"ou_..."}`；`DELETE /admin/api/admin-allowlist/{open_id}`。删除会在同一事务撤销该身份的活动会话，删除最后一名也立即生效。添加、删除与脱敏日志同事务提交。
 - `GET /admin/api/api-clients`；`POST /admin/api/api-clients` body `{"name":"薪资系统"}`；`POST /admin/api/api-clients/{client_id}/rotate`；`POST /admin/api/api-clients/{client_id}/revoke`。创建与轮换响应包含一次性的 `secret`；列表、后续查询和日志不返回 secret 或哈希。轮换在一个事务中锁定并撤销旧凭据、创建新凭据和写审计，任一步失败整笔回滚。
