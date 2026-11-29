@@ -156,12 +156,14 @@ def test_department_leader_display_resolves_current_employee_and_preserves_missi
 
 
 def test_feishu_event_query_and_associated_changes(sqlite_sessions):
-    from app.persistence.models import EventInbox
+    from app.persistence.models import Department, Employee, EventInbox
 
     now = datetime(2026, 11, 28, 1)
     payload = {'header': {'create_time': '1795827600000'}, 'object': {'user_id': 'u1'}}
     with sqlite_sessions.begin() as db:
         db.add_all([
+            Employee(id='local-u1', feishu_user_id='u1', name='事件员工', avatar_url='https://example.test/u1.png'),
+            Department(id='local-d1', feishu_department_id='d1', name='事件部门'),
             EventInbox(event_id='e-older', event_type='contact.user.updated_v3', object_id='u1',
                        payload=payload, status='succeeded', attempts=1, received_at=now),
             EventInbox(event_id='e-latest', event_type='contact.scope.updated_v3', object_id='scope',
@@ -186,6 +188,10 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
         first = client.get(path, params={'page': 1, 'limit': 2}).json()
         assert first['meta']['total_count'] == 3
         assert [row['event_id'] for row in first['data']] == ['e-tie', 'e-latest']
+        assert first['data'][0]['object_name'] == '事件部门'
+        assert first['data'][1]['object_name'] is None
+        person = client.get(path, params={'page': 1, 'keyword': 'u1'}).json()['data'][0]
+        assert (person['object_name'], person['object_avatar_url']) == ('事件员工', 'https://example.test/u1.png')
         assert 'payload' not in first['data'][0]
         assert first['data'][1]['error_code'] == 'EVENT_PROCESSING_FAILED'
         assert client.get(path, params={'page': 2, 'limit': 2}).json()['data'][0]['event_id'] == 'e-older'

@@ -35,7 +35,6 @@ interface OrganizationChange {
   actor_is_user?: boolean;
   job_id?: string;
   event_id?: string;
-  event_method?: string | null;
   committed_at: string;
   changes: Difference[];
   department_change?: Difference | null;
@@ -149,8 +148,7 @@ function LogsView({ objectType, objectId, eventId, initialView }: { objectType?:
   }
   const recordColumns: NonNullable<TableProps<OrganizationChange>['columns']> = [
     { key: 'source', title: '变更来源', width: 200, dataIndex: 'source', render: (_, row) => {
-      const label = row.event_method === 'detail' ? '飞书事件 · 详情回查'
-        : row.event_method === 'reconcile' ? '飞书事件 · 全量核对' : sources[row.source ?? ''] ?? '历史来源待核实';
+      const label = sources[row.source ?? ''] ?? '历史来源待核实';
       const target = row.source === 'event' ? (row.event_id && !eventId ? eventDetailPath(row.event_id) : undefined)
         : row.job_id ? '/sync/jobs/' + encodeURIComponent(row.job_id) : undefined;
       return target ? <Button type="link" style={{ padding: 0, height: 'auto' }} onClick={() => navigate(target)}>{label}</Button> : <span>{label}</span>;
@@ -205,7 +203,6 @@ function LogsView({ objectType, objectId, eventId, initialView }: { objectType?:
   };
   const toolbar = <div className="sync-toolbar">
     <Space size={8} wrap>
-      {!eventId && <Button onClick={() => navigate('/feishu-events' + query({ object_type: type, object_id: objectId }))}>查看逐事件历史</Button>}
       {!objectId && <Select aria-label="对象类型" value={type} style={{ width: 110 }} options={options({ employee: '人员', department: '部门' })}
         onChange={value => { setType(value); setPage(1); setExpanded([]); setGroupExpanded([]); }} />}
       {currentView === 'all' && <>

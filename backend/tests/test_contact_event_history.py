@@ -218,3 +218,22 @@ def test_retry_keeps_first_evidence_and_contradictory_delete_uses_detail(session
     assert event['attempts'] == 2
     with sessions() as db:
         assert db.get(Department, 'd').status == 'active'
+
+
+def test_detail_resolves_local_subjects_and_people_without_changing_payload(sessions):
+    from app.persistence.models import Department, Employee
+    with sessions.begin() as db:
+        db.add(Department(id='local-d', feishu_department_id='d', name='研发部'))
+        db.add(Employee(id='local-u', feishu_user_id='u', open_id='ou-u', name='员工',
+                        avatar_url='https://example.test/u.png'))
+    old = {'leaders': [{'leaderID': 'ou-u', 'leaderType': 2}]}
+    new = {'open_department_id': 'd', 'leader_user_id': 'unknown', 'leaders': []}
+    deliver(sessions, 'department', old, new, 1000)
+    event = detail(sessions, 'department')
+    assert event['object_name'] == '研发部'
+    person = {'name': '员工', 'avatar_url': 'https://example.test/u.png'}
+    assert event['people']['open_id'] == {'ou-u': person}
+    assert event['payload']['event'] == {'object': new, 'old_object': old}
+    deliver(sessions, 'person', {}, {'user_id': 'u'}, 1000, kind='user')
+    employee = detail(sessions, 'person')
+    assert (employee['object_name'], employee['object_avatar_url']) == ('员工', person['avatar_url'])

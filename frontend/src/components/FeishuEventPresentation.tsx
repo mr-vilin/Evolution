@@ -25,6 +25,8 @@ export interface FeishuEvent {
   event_id: string;
   event_type: string;
   object_id: string | null;
+  object_name?: string | null;
+  object_avatar_url?: string | null;
   status: string;
   attempts: number;
   received_at: string;
@@ -32,6 +34,7 @@ export interface FeishuEvent {
 }
 
 export interface FeishuEventDetail extends FeishuEvent {
+  people?: Record<'user_id' | 'open_id', Record<string, { name: string; avatar_url?: string | null }>>;
   format_version?: number;
   changes?: { field: string; before?: unknown; after?: unknown }[];
   processing?: { method: string; committed_at?: string | null } | null;

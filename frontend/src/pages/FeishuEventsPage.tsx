@@ -5,6 +5,7 @@ import type { TableProps } from 'antd';
 import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import { AdaptiveTableCard } from '../components/AdaptiveTableCard';
+import { EmployeeIdentity } from '../components/EmployeeIdentity';
 import { CopyValue } from '../components/CopyValue';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
@@ -26,11 +27,12 @@ export default function FeishuEventsPage() {
   const [time, setTime] = useState<[Dayjs, Dayjs] | null>(null);
   const [keyword, setKeyword] = useState('');
   const [page, setPage] = useState(1);
-  const [sort, setSort] = useState<'asc' | 'desc'>('desc');
+  const [sortOrder, setSortOrder] = useState<'ascend' | 'descend' | null>(null);
   const resource = useResource<FeishuEvent[]>('/admin/api/sync/events' + query({
     page, limit: pageSize, event_type: eventType, status, keyword: keyword.trim(),
     object_type: objectType ?? undefined, object_id: objectId ?? undefined,
-    received_after: time?.[0].toISOString(), received_before: time?.[1].toISOString(), sort,
+    received_after: time?.[0].toISOString(), received_before: time?.[1].toISOString(),
+    sort: sortOrder === 'ascend' ? 'asc' : 'desc',
   }), true);
   const total = Number(resource.meta.total_count ?? 0);
   useEffect(() => {
@@ -38,31 +40,36 @@ export default function FeishuEventsPage() {
       setPage(Math.max(1, Math.ceil(total / pageSize)));
     }
   }, [resource.loading, resource.data, total, page]);
-  const idCell = (value: string | null, label: string) => value
-    ? <Space size={4}><Tooltip title={value}><span style={{ overflowWrap: 'anywhere' }}>{value}</span></Tooltip><CopyValue label={label} value={value} /></Space>
-    : '-';
   const columns: TableProps<FeishuEvent>['columns'] = [
-    { key: 'event_id', title: '事件 ID', width: 240, fixed: 'left', dataIndex: 'event_id', render: value => idCell(value, '事件 ID') },
-    { key: 'event_type', title: '事件类型', width: 180, dataIndex: 'event_type', render: value => eventTypes[value] ?? value },
-    { key: 'object_id', title: '对象 ID', width: 200, dataIndex: 'object_id', render: value => idCell(value, '对象 ID') },
+    { key: 'event_type', title: '事件名称', fixed: 'left', width: 200, render: (_, row) =>
+      <Space size={4}><span>{eventTypes[row.event_type] ?? row.event_type}</span><CopyValue label="事件 ID" value={row.event_id} /></Space> },
+    { key: 'object_id', title: '对象', width: 240, render: (_, row) => {
+      if (!row.object_id) return '-';
+      const name = row.object_name || row.object_id;
+      return <div className="event-object-cell">
+        {row.object_name && row.event_type.startsWith('contact.user.')
+          ? <EmployeeIdentity name={row.object_name} avatar={row.object_avatar_url} />
+          : <Tooltip title={name} trigger={['hover', 'focus']}><span tabIndex={0} className="event-object-name">{name}</span></Tooltip>}
+        <CopyValue label="对象 ID" value={row.object_id} />
+      </div>;
+    } },
     { key: 'status', title: '处理状态', width: 120, dataIndex: 'status', render: value => <FeishuEventStatus status={value} /> },
-    { key: 'attempts', title: '尝试次数', width: 100, dataIndex: 'attempts' },
-    { key: 'error_code', title: '错误编码', width: 210, dataIndex: 'error_code', ellipsis: true, render: value => value || '-' },
+    { key: 'attempts', title: '执行次数', width: 100, dataIndex: 'attempts' },
     { key: 'received_at', title: '接收时间', width: 180, dataIndex: 'received_at', sorter: true,
-      sortOrder: sort === 'asc' ? 'ascend' : 'descend', sortDirections: ['descend', 'ascend', 'descend'],
+      sortOrder, sortDirections: ['ascend', 'descend'],
       render: value => <span className="sync-caption">{formatTableTime(value)}</span> },
     { key: 'actions', title: '操作', fixed: 'right', width: 96, render: (_, row) =>
       <TableActionButton tooltip="查看详情" aria-label="查看详情" size="small" icon={<EyeOutlined />} onClick={() => navigate(eventDetailPath(row.event_id))} /> },
   ];
   const showTable = !resource.error && Boolean(resource.data?.length);
-  return <PageHeader className="sync-page" area="组织管理" title="飞书事件" description="查看已接收的飞书订阅事件及处理结果。">
+  return <PageHeader className="sync-page sync-list-page" area="组织管理" title="飞书事件" description="查看已接收的飞书订阅事件及处理结果。">
     <AdaptiveTableCard<FeishuEvent> title={objectType ? (objectType === 'employee' ? '人员事件历史' : '部门事件历史') + (objectId ? ' · ' + objectId : '') : '事件记录'} headerExtra={<FeishuEventConnectionStatus />}
       rowKey="event_id" dataSource={resource.data ?? []} showTable={showTable} columns={columns}
       pagination={{ current: page, pageSize, total, showSizeChanger: false, onChange: setPage }}
-      scroll={{ x: 1326 }}
+      scroll={{ x: 936 }}
       onChange={(_, __, sorter, extra) => {
         if (extra.action !== 'sort' || Array.isArray(sorter)) return;
-        setSort(sorter.order === 'ascend' ? 'asc' : 'desc');
+        setSortOrder(sorter.order ?? null);
         setPage(1);
       }}>
       <div className="sync-toolbar">

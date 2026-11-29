@@ -423,8 +423,8 @@ def list_events(
         sort: str = Query('desc', pattern='^(asc|desc)$'),
         object_type: str | None = Query(None, pattern='^(employee|department)$'),
         object_id: str | None = Query(None, max_length=191)):
-    from sqlalchemy import func, or_
-    from app.persistence.models import EventInbox
+    from sqlalchemy import and_, func, or_
+    from app.persistence.models import Department, Employee, EventInbox
     for boundary in (received_after, received_before):
         if boundary is not None and boundary.tzinfo is None:
             raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '接收时间必须包含时区'})
@@ -449,18 +449,29 @@ def list_events(
             stmt = stmt.where(EventInbox.received_at >= received_after.astimezone(timezone.utc).replace(tzinfo=None))
         if received_before:
             stmt = stmt.where(EventInbox.received_at <= received_before.astimezone(timezone.utc).replace(tzinfo=None))
+        summaries = stmt.add_columns(
+            func.coalesce(Employee.name, Department.name), Employee.avatar_url,
+        ).outerjoin(Employee, and_(
+            EventInbox.event_type.startswith('contact.user.'),
+            Employee.feishu_user_id == EventInbox.object_id,
+        )).outerjoin(Department, and_(
+            EventInbox.event_type.startswith('contact.department.'),
+            Department.feishu_department_id == EventInbox.object_id,
+        ))
         if isinstance(page, int):
             if cursor:
                 raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '不能同时使用页码和游标'})
             total = db.scalar(select(func.count()).select_from(stmt.subquery()))
             order = (EventInbox.received_at.asc(), EventInbox.event_id.asc()) if sort == 'asc' else (EventInbox.received_at.desc(), EventInbox.event_id.desc())
-            rows = list(db.scalars(stmt.order_by(*order).offset((page - 1) * limit).limit(limit))) if total else []
-            return {'data': [_event_summary(row) for row in rows], 'meta': {'total_count': total}}
-        if cursor:
-            stmt = stmt.where(EventInbox.event_id > cursor)
-        rows = list(db.scalars(stmt.order_by(EventInbox.event_id).limit(limit + 1)))
-        return {'data': [_event_summary(row) for row in rows[:limit]],
-                'meta': {'next_cursor': rows[limit - 1].event_id if len(rows) > limit else None}}
+            rows = db.execute(summaries.order_by(*order).offset((page - 1) * limit).limit(limit)).all() if total else []
+            meta = {'total_count': total}
+        else:
+            if cursor:
+                summaries = summaries.where(EventInbox.event_id > cursor)
+            rows = db.execute(summaries.order_by(EventInbox.event_id).limit(limit + 1)).all()
+            meta = {'next_cursor': rows[limit - 1][0].event_id if len(rows) > limit else None}
+        return {'data': [{**_event_summary(event), 'object_name': name, 'object_avatar_url': avatar}
+                         for event, name, avatar in rows[:limit]], 'meta': meta}
 
 
 @router.get('/sync/events/{event_id}')
@@ -471,7 +482,8 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
         if row is None:
             raise HTTPException(404, {'code': 'EVENT_NOT_FOUND', 'message': '飞书事件不存在'})
         from app.feishu.event_history import event_detail
-        return {'data': {**_event_summary(row), **event_detail(row.payload)}, 'meta': {}}
+        from app.admin.event_directory import event_directory
+        return {'data': {**_event_summary(row), **event_detail(row.payload), **event_directory(db, row)}, 'meta': {}}
 
 
 @router.post('/sync/events/{event_id}/retry',status_code=202)
