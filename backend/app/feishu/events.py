@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
 from app.persistence.models import EventInbox, DatasetState, SystemSetting
+from app.feishu.event_history import evidence
 
 EVENT_TYPES = tuple(f'contact.{kind}.{action}_v3' for kind in ('user', 'department') for action in ('created', 'updated', 'deleted')) + ('contact.scope.updated_v3',)
 
@@ -16,8 +17,7 @@ def normalize_event(payload, app_id, tenant_key):
     obj = (payload.get('event') or {}).get('object') or {}
     identifier = obj.get(kind)
     if header['event_type'] == 'contact.scope.updated_v3': identifier = 'scope'
-    # 仅保存处理需要的字段，剔除 header token 与用户联系资料。
-    stored = {'header': {k: header.get(k) for k in ('event_id', 'event_type', 'app_id', 'tenant_key', 'create_time')}, 'object': {k: obj.get(k) for k in (kind, 'open_id', 'status')}}
+    stored = evidence(header, payload.get('event') or {})
     if not identifier:
         stored['error_code'] = 'EVENT_OBJECT_ID_MISSING'
     return {'event_id': header['event_id'], 'event_type': header['event_type'], 'object_id': identifier, 'payload': stored, 'status': 'queued' if identifier else 'failed'}

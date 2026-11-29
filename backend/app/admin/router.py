@@ -420,7 +420,9 @@ def list_events(
         page: int | None = Query(None, ge=1), event_type: str | None = Query(None, max_length=128),
         keyword: str | None = Query(None, max_length=191),
         received_after: datetime | None = None, received_before: datetime | None = None,
-        sort: str = Query('desc', pattern='^(asc|desc)$')):
+        sort: str = Query('desc', pattern='^(asc|desc)$'),
+        object_type: str | None = Query(None, pattern='^(employee|department)$'),
+        object_id: str | None = Query(None, max_length=191)):
     from sqlalchemy import func, or_
     from app.persistence.models import EventInbox
     for boundary in (received_after, received_before):
@@ -430,6 +432,11 @@ def list_events(
         raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '开始时间不能晚于结束时间'})
     with runtime.sessions() as db:
         stmt = select(EventInbox)
+        if isinstance(object_type, str):
+            kind = 'user' if object_type == 'employee' else 'department'
+            stmt = stmt.where(EventInbox.event_type.startswith(f'contact.{kind}.'))
+        if isinstance(object_id, str):
+            stmt = stmt.where(EventInbox.object_id == object_id)
         if status:
             stmt = stmt.where(EventInbox.status == status)
         if isinstance(event_type, str) and event_type:
@@ -463,7 +470,8 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
         row = db.get(EventInbox, event_id)
         if row is None:
             raise HTTPException(404, {'code': 'EVENT_NOT_FOUND', 'message': '飞书事件不存在'})
-        return {'data': {**_event_summary(row), 'payload': row.payload}, 'meta': {}}
+        from app.feishu.event_history import event_detail
+        return {'data': {**_event_summary(row), **event_detail(row.payload)}, 'meta': {}}
 
 
 @router.post('/sync/events/{event_id}/retry',status_code=202)

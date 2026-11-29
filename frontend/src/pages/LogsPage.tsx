@@ -203,6 +203,7 @@ function LogsView({ objectType, objectId, eventId, initialView }: { objectType?:
   };
   const toolbar = <div className="sync-toolbar">
     <Space size={8} wrap>
+      {!eventId && <Button onClick={() => navigate('/feishu-events' + query({ object_type: type, object_id: objectId }))}>查看逐事件历史</Button>}
       {!objectId && <Select aria-label="对象类型" value={type} style={{ width: 110 }} options={options({ employee: '人员', department: '部门' })}
         onChange={value => { setType(value); setPage(1); setExpanded([]); setGroupExpanded([]); }} />}
       {currentView === 'all' && <>

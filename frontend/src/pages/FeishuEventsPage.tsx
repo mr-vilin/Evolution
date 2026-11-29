@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from '@umijs/max';
+import { useNavigate, useSearchParams } from '@umijs/max';
 import { Button, DatePicker, Input, Select, Space, Tooltip } from 'antd';
 import type { TableProps } from 'antd';
 import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -18,6 +18,9 @@ const pageSize = 20;
 
 export default function FeishuEventsPage() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const objectType = params.get('object_type');
+  const objectId = params.get('object_id');
   const [eventType, setEventType] = useState<string>();
   const [status, setStatus] = useState<string>();
   const [time, setTime] = useState<[Dayjs, Dayjs] | null>(null);
@@ -26,6 +29,7 @@ export default function FeishuEventsPage() {
   const [sort, setSort] = useState<'asc' | 'desc'>('desc');
   const resource = useResource<FeishuEvent[]>('/admin/api/sync/events' + query({
     page, limit: pageSize, event_type: eventType, status, keyword: keyword.trim(),
+    object_type: objectType ?? undefined, object_id: objectId ?? undefined,
     received_after: time?.[0].toISOString(), received_before: time?.[1].toISOString(), sort,
   }), true);
   const total = Number(resource.meta.total_count ?? 0);
@@ -52,7 +56,7 @@ export default function FeishuEventsPage() {
   ];
   const showTable = !resource.error && Boolean(resource.data?.length);
   return <PageHeader className="sync-page" area="组织管理" title="飞书事件" description="查看已接收的飞书订阅事件及处理结果。">
-    <AdaptiveTableCard<FeishuEvent> title="事件记录" headerExtra={<FeishuEventConnectionStatus />}
+    <AdaptiveTableCard<FeishuEvent> title={objectType ? (objectType === 'employee' ? '人员事件历史' : '部门事件历史') + (objectId ? ' · ' + objectId : '') : '事件记录'} headerExtra={<FeishuEventConnectionStatus />}
       rowKey="event_id" dataSource={resource.data ?? []} showTable={showTable} columns={columns}
       pagination={{ current: page, pageSize, total, showSizeChanger: false, onChange: setPage }}
       scroll={{ x: 1326 }}

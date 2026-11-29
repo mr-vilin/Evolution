@@ -6,13 +6,18 @@ from app.persistence.models import DatasetState, Department, Employee, EmployeeD
 from app.persistence.deletion import delete_checked
 from app.stores.service import StoreAdminService
 from app.capabilities.receipts import ReceiptRepository
+from app.sync.event_publication import event_update, milliseconds, remember_event
+
+
+class PublicationChanged(Exception):
+    """回查期间已有新发布，重新采集。"""
 
 
 class Publisher:
     def __init__(self, sessions, initialization_settings=None):
         self.sessions, self.initialization_settings = sessions, initialization_settings
 
-    def publish(self, candidate, job_id=None, generation=None, event_id=None, owner=None, lease_generation=None, *, final=True):
+    def publish(self, candidate, job_id=None, generation=None, event_id=None, owner=None, lease_generation=None, *, final=True, expected_revision=None):
         if not final and (candidate.full or event_id or not job_id):
             raise ValueError('INVALID_PARTIAL_PUBLICATION')
         now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -23,6 +28,21 @@ class Publisher:
                     raise ValueError('STALE_LEASE')
             state = db.scalar(select(DatasetState).where(DatasetState.id == 1).with_for_update())
             if state is None: raise RuntimeError('DATABASE_SCHEMA_INCOMPLETE')
+            direct = None
+            event = None
+            if event_id:
+                event = db.scalar(select(EventInbox).where(EventInbox.event_id == event_id).with_for_update())
+                if not event or event.status != 'queued' or state.initialization_status != 'complete':
+                    return
+                revision = db.get(SystemSetting, 'contact_publication_revision')
+                token = (state.dataset_epoch, state.data_version, revision.value if revision else None)
+                if expected_revision is not None and token != expected_revision:
+                    raise PublicationChanged
+                if candidate is None:
+                    direct = event_update(db, event, state, now)
+                    if direct is None:
+                        return token
+                    candidate = direct.candidate
             first_initialization = candidate.full and state.dataset_epoch == 'pending' and state.initialization_status == 'pending'
             job = db.scalar(select(SyncJob).where(SyncJob.id == job_id).with_for_update()) if job_id else None
             if job_id and (not job or job.status != 'running' or job.lease_generation != generation or not job.lease_expires_at or job.lease_expires_at <= now):
@@ -64,6 +84,15 @@ class Publisher:
                     for identifier, value in records.items():
                         db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data=value))
             changes = 0
+            if direct and direct.fields:
+                if direct.deactivate and direct.model is Employee:
+                    value = {**direct.fields, 'feishu_user_id': event.object_id,
+                             'sync_quality': db.get(Employee, event.object_id).sync_quality}
+                    changes += self._publish_inactive_lifecycle(db, value, None, now)
+                else:
+                    changes += self._upsert(db, direct.model, direct.fields, direct.kind, None, now)
+                    if direct.deactivate:
+                        changes += self._end_department_memberships(db, event.object_id, None, now)
             # 未解析事实只保存在 org_pending_fact；已有事实仅降质量。
             for kind, identifier in candidate.pending:
                 model = Department if kind == 'department' else Employee
@@ -164,10 +193,18 @@ class Publisher:
                     changed_count = db.scalar(select(func.count()).select_from(ChangeLog).where(
                         ChangeLog.job_id == job_id, ChangeLog.source == 'feishu')) or 0
                     ReceiptRepository().finalize_job_in_session(db, job, now, changed_count=changed_count, allow_initial_epoch_transition=first_initialization)
-            if event_id:
-                event = db.get(EventInbox, event_id)
+            db.merge(SystemSetting(setting_key='contact_publication_revision',
+                                   value=db.info['organization_change_context']['publication_id']))
+            if not direct:
+                db.merge(SystemSetting(setting_key='contact_last_snapshot_ms', value=str(milliseconds(now))))
+            if event:
                 event.status = 'failed' if candidate.pending else 'succeeded'
                 event.attempts += 1
+                method = 'event' if direct else 'reconcile' if candidate.full else 'detail'
+                event.payload = {**event.payload, 'processing': {'method': method,
+                    'committed_at': now.isoformat() + 'Z' if changes else None}}
+                if direct:
+                    remember_event(db, event, direct.stamp)
                 if candidate.pending: event.payload={**event.payload,'error_code':'PENDING_VERIFICATION'}
                 db.merge(SystemSetting(setting_key='last_event_processed_at', value=now.isoformat()+'+00:00'))
 

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useParams } from '@umijs/max';
-import { Button, Card, Descriptions, Space } from 'antd';
+import { Button, Card, Descriptions, Space, Table } from 'antd';
 import { CopyValue } from '../components/CopyValue';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
@@ -15,6 +15,17 @@ function eventTime(value: string | number | null | undefined) {
   if (!Number.isFinite(milliseconds)) return '-';
   const date = new Date(milliseconds);
   return Number.isNaN(date.getTime()) ? '-' : formatTableTime(date.toISOString());
+}
+
+const fieldNames: Record<string, string> = {
+  name: '名称', job_title: '职位', department_ids: '所属部门', parent_department_id: '上级部门',
+  orders: '部门归属及主部门', leader_user_id: '负责人', status: '状态', custom_attrs: '自定义字段',
+  mobile: '手机号', email: '邮箱',
+};
+const methods: Record<string, string> = { event: '按事件更新', detail: '飞书详情回查', reconcile: '通讯录全量核对' };
+function eventValue(value: unknown) {
+  if (value === undefined) return '事件未提供';
+  return typeof value === 'string' && value !== '' ? value : JSON.stringify(value);
 }
 
 export default function FeishuEventDetailPage() {
@@ -37,8 +48,18 @@ export default function FeishuEventDetailPage() {
           { key: 'error', label: '错误编码', children: event.error_code || '-' },
           { key: 'event_time', label: '事件发生时间', children: eventTime(event.payload?.header?.create_time) },
           { key: 'received_at', label: '接收时间', children: formatTableTime(event.received_at) },
+          { key: 'source', label: '历史来源', children: event.format_version === 2 ? '飞书逐事件记录' : '旧版收件箱摘要' },
+          { key: 'method', label: '处理方式', children: methods[event.processing?.method ?? ''] ?? '-' },
+          { key: 'committed_at', label: '本地生效时间', children: formatTableTime(event.processing?.committed_at) },
         ]} />
       </Card>
+      {event.format_version === 2 && <div className="sync-section"><Card title="事件字段变化">
+        <Table rowKey="field" size="small" dataSource={event.changes ?? []} pagination={false} columns={[
+          { title: '字段', dataIndex: 'field', render: (field: string) => fieldNames[field] ?? field },
+          { title: '事件前值', render: (_, row) => eventValue(row.before) },
+          { title: '事件后值', render: (_, row) => eventValue(row.after) },
+        ]} />
+      </Card></div>}
       <div className="sync-section">
         <Card title="事件载荷" extra={<CopyValue label="事件载荷 JSON" value={payload} />}>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>{payload}</pre>

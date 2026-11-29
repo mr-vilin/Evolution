@@ -32,6 +32,9 @@ export interface FeishuEvent {
 }
 
 export interface FeishuEventDetail extends FeishuEvent {
+  format_version?: number;
+  changes?: { field: string; before?: unknown; after?: unknown }[];
+  processing?: { method: string; committed_at?: string | null } | null;
   payload: { header?: { create_time?: string | number | null }; [key: string]: unknown };
 }
 

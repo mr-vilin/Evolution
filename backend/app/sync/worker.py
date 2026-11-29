@@ -9,7 +9,7 @@ from app.persistence.models import WorkerLease, SyncJob, EventInbox, SystemSetti
 from app.sync.collector import Candidate
 from app.persistence.repositories import SqlSyncJobRepository
 from app.capabilities.receipts import ReceiptRepository
-from app.sync.publisher import Publisher
+from app.sync.publisher import Publisher, PublicationChanged
 from app.sync.settings import ScheduleService
 
 
@@ -126,11 +126,17 @@ class Worker:
                     return False
             try:
                 self._refresh_coverage()
+                ownership = dict(event_id=event.event_id, owner=self.owner, lease_generation=self.generation)
+                revision = self.publisher.publish(None, **ownership)
+                if revision is None:
+                    return True
                 if event.event_type == 'contact.scope.updated_v3':
                     candidate = self.collector.collect()
                 else:
                     candidate = self.collector.event(event.event_type, event.object_id)
-                self.publisher.publish(candidate, event_id=event.event_id, owner=self.owner, lease_generation=self.generation)
+                self.publisher.publish(candidate, expected_revision=revision, **ownership)
+            except PublicationChanged:
+                return True  # 事件仍在队列，下次重新核对。
             except Exception:
                 self._fail_event(event.event_id)
             return True
