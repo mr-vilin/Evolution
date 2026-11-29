@@ -46,6 +46,29 @@ def test_queued_evidence_preserves_first_delivery_and_missing_sides(sessions):
     assert 'private-token' not in json.dumps(event['payload'])
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_literal_mask_text_and_legacy_placeholder(sessions, legacy):
+    from app.persistence.models import Department, EventInbox
+    from app.sync.collector import Candidate
+    from unittest.mock import Mock
+
+    with sessions.begin() as db:
+        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete'))
+    deliver(sessions, 'marker', {'name': 'A'}, {'open_department_id': 'd', 'name': '已脱敏'}, 1000)
+    if legacy:
+        with sessions.begin() as db:
+            row = db.get(EventInbox, 'marker')
+            row.payload = {k: v for k, v in row.payload.items() if k != 'original_values'}
+    collector = Mock(spec=['event'])
+    collector.event.return_value = Candidate(departments={'d': dict(
+        id='d', feishu_department_id='d', parent_id=None, name='B', status='active', sync_quality='complete')})
+    assert worker_for(sessions, collector).step()
+    assert collector.event.call_count == int(legacy)
+    with sessions() as db:
+        assert db.get(Department, 'd').name == ('B' if legacy else '已脱敏')
+    assert detail(sessions, 'marker')['payload']['event']['object']['name'] == '已脱敏'
+
+
 def test_worker_applies_two_renames_without_reading_latest_detail(sessions):
     from app.persistence.models import Department
     from app.sync.change_records import organization_changes
@@ -88,18 +111,31 @@ def test_conflicting_order_requires_current_detail(sessions, events, latest, exp
         assert {'field': 'name', 'before': old, 'after': new} in detail(sessions, str(n))['changes']
 
 
-def test_sensitive_fields_and_custom_changes_are_masked_before_storage(sessions):
+def test_event_body_and_custom_changes_preserve_original_values(sessions):
     from app.persistence.models import EventInbox
-    old = {'custom_attrs': [{'id': 'x', 'value': 'secret1'}, {'id': 'y', 'value': 'unchanged'}]}
+    old = {'custom_attrs': [{'id': 'x', 'value': {'text': 'old'}}]}
     new = {'user_id': 'u', 'mobile': '123456789', 'custom_attrs': [
-        {'id': 'y', 'value': 'unchanged'}, {'id': 'x', 'value': 'secret2'}]}
-    deliver(sessions, 'private', old, new, 1000, kind='user')
+        {'id': 'x', 'value': {'text': 'new'}, 'type': 'TEXT'}],
+        'unknown': [None, False, 0, '', {}, []]}
+    deliver(sessions, 'raw', old, new, 1000, kind='user')
+    body = {'object': new, 'old_object': old}
     with sessions() as db:
-        stored = json.dumps(db.get(EventInbox, 'private').payload)
-    assert all(value not in stored for value in ('secret1', 'secret2', 'unchanged', '123456789'))
-    changes = {item['field']: item for item in detail(sessions, 'private')['changes']}
-    assert 'custom_attrs.x' in changes and 'custom_attrs.y' not in changes
-    assert changes['mobile'] == {'field': 'mobile', 'after': '已脱敏'}
+        assert db.get(EventInbox, 'raw').payload['event'] == body
+    event = detail(sessions, 'raw')
+    assert event['payload']['event'] == body
+    changes = {item['field']: item for item in event['changes']}
+    assert changes['custom_attrs.x'] == {'field': 'custom_attrs.x',
+                                        'before': old['custom_attrs'][0], 'after': new['custom_attrs'][0]}
+    assert changes['mobile'] == {'field': 'mobile', 'after': '123456789'}
+
+
+def test_scope_event_keeps_groups_and_unknown_fields(sessions):
+    from app.feishu.events import receive
+    body = {'added': {'user_groups': [{'id': 'g'}], 'users': [{'union_id': 'u'}]},
+            'removed': {'departments': [{'order': 0}]}, 'extra': {'value': False}}
+    header = {'app_id': 'a', 'tenant_key': 't', 'event_id': 'scope', 'event_type': 'contact.scope.updated_v3'}
+    receive(sessions, {'header': header, 'event': body}, 'a', 't')
+    assert detail(sessions, 'scope')['payload']['event'] == body
 
 
 def test_relation_event_and_departure_preserve_profile(sessions):

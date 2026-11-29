@@ -6,7 +6,6 @@ import json
 
 from sqlalchemy import select
 
-from app.feishu.event_history import MASK
 from app.persistence.models import Department, Employee, EmployeeDepartment, EventInbox, SystemSetting
 from app.sync.collector import Candidate
 
@@ -193,9 +192,12 @@ def event_update(db, event, state, now):
     if not fields or fields - allowed:
         return None
     for field in fields:
-        if field not in before or field not in after or after[field] == MASK:
+        if field not in before or field not in after:
             return None
         old, new = before[field], after[field]
+        # 旧记录可能用占位文本保存类型异常的值，不能据此更新。
+        if not payload.get('original_values') and '已脱敏' in (old, new):
+            return None
         if field in previous_before and previous_before[field] == new:
             return None
         column = field

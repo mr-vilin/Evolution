@@ -5,7 +5,6 @@ from sqlalchemy import select
 
 from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, EventInbox, LoginIdentity, SyncJob
 from app.web import utc_datetime
-from app.feishu.event_history import masked
 
 
 SYNC_SOURCES = {'initialize', 'full', 'subtree', 'reconcile', 'event'}
@@ -171,7 +170,7 @@ def _attach_department_leaders(db, records):
             identifier = change[side]
             if isinstance(identifier, str) and identifier in summaries:
                 person = summaries[identifier]
-                change[side + '_person'] = {**person, 'avatar_url': None} if record['event_id'] else person
+                change[side + '_person'] = person
 
 
 def organization_changes(db, *, object_type, object_id=None, event_id=None, keyword=None, source=None,
@@ -209,16 +208,6 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, keyw
         record = _record(logs, object_type, jobs, names, departments, executors, snapshots)
         if not record:
             continue
-        if record['event_id']:
-            private = {'mobile', 'email', 'avatar_url', 'join_time', 'employee_no'}
-            for item in record['changes']:
-                if item['field'] in private:
-                    for side in ('before', 'after'):
-                        item[side] = masked(item[side])
-            for item in record['raw_records']:
-                for side in ('before', 'after'):
-                    if item[side]:
-                        item[side] = {k: masked(v) if k in private else v for k, v in item[side].items()}
         if (source and record['source'] != source) or (action and record['action'] != action):
             continue
         if actor and actor.casefold() not in record['actor'].casefold():

@@ -212,7 +212,9 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
             assert records['meta']['total'] == 1
             assert records['data'][0]['object_id'] == identifier
             assert records['data'][0]['event_id'] == 'e-older'
-            assert '12345678901' not in str(records)
+            record = records['data'][0]
+            assert {'field': 'mobile', 'before': None, 'after': '12345678901'} in record['changes']
+            assert record['raw_records'][0]['after']['mobile'] == '12345678901'
         assert client.get('/admin/api/organization-changes',
                           params={'event_id': 'e-tie'}).json()['meta']['total'] == 0
     finally:
