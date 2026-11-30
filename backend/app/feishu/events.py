@@ -24,16 +24,26 @@ def normalize_event(payload, app_id, tenant_key):
 
 
 def receive(sessions, payload, app_id, tenant_key):
+    # 先读已提交的状态，初始化发布持锁期间到达的事件也要立即跳过。
+    with sessions() as db:
+        epoch = db.scalar(select(DatasetState.dataset_epoch).where(
+            DatasetState.id == 1, DatasetState.initialization_status == 'complete',
+        ))
+    if epoch is None:
+        return None
     row = normalize_event(payload, app_id, tenant_key)
     try:
         with sessions.begin() as db:
+            # 与发布和重置共用状态行锁，防止收件跨越重新初始化。
+            state = db.get(DatasetState, 1, with_for_update=True)
+            if state is None or state.initialization_status != 'complete' or state.dataset_epoch != epoch:
+                return None
             now = datetime.now(timezone.utc)
             row['payload']['received_precise'] = now.isoformat(timespec='microseconds')
             db.add(EventInbox(**row, attempts=0, received_at=now.replace(tzinfo=None)))
             db.flush()
             if row['event_type'] == 'contact.scope.updated_v3':
-                state=db.scalar(select(DatasetState).where(DatasetState.id==1).with_for_update())
-                if state: state.coverage_status='unknown'
+                state.coverage_status = 'unknown'
                 db.merge(SystemSetting(setting_key='coverage_invalidated',value='true'))
             if row['object_id']:
                 db.scalar(select(SystemSetting).where(SystemSetting.setting_key == 'task_queue_lock').with_for_update())
