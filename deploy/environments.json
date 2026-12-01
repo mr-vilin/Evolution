@@ -30,17 +30,17 @@
     "image_repository": "organization-directory-runtime"
   },
   "production": {
-    "configured": false,
+    "configured": true,
     "transport": "ssh",
-    "ssh_host": null,
-    "root": null,
-    "compose": null,
-    "project": null,
+    "ssh_host": "bjbh",
+    "root": "/srv/evolution",
+    "compose": "compose.yaml",
+    "project": "evolution",
     "services": [
       "app",
       "mcp"
     ],
-    "base_url": null,
-    "notes": "待人工确认主机、目录、HTTPS 域名、独立凭据及备份策略；禁止复制测试环境目标。"
+    "base_url": "https://evolution.bzg.company",
+    "notes": "生产配置位于 /srv/evolution/.env。独立生产数据卷，首次部署使用 bootstrap；本地 Docker 为开发与测试环境。"
   }
 }

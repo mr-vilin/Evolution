@@ -57,7 +57,9 @@ it('旧任务链接进入独立详情，默认成员并能查看新增及关系�
   expect(screen.queryByText('测试部门')).toBeNull();
   await user.click(screen.getByLabelText('变更类型'));
   await user.click(screen.getByText('无变化', { selector: '.ant-select-item-option-content' }));
-  expect(await screen.findByText('测试部门')).toBeTruthy();
+  const departmentRow = (await screen.findByText('测试部门')).closest('tr')!;
+  const recordColumn = screen.getByRole('columnheader', { name: '变更记录' }).closest('th')!;
+  expect(departmentRow.cells[recordColumn.cellIndex].textContent).toBe('-');
   expect(screen.getByLabelText('查看原始记录', { selector: 'button' }).hasAttribute('disabled')).toBe(true);
 });
 it('列表显示业务信息及筛选，不再展示内部任务 ID 和事件面板', async () => {

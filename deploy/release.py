@@ -41,7 +41,7 @@ def environment(name, action, authorization):
     target = json.loads((ROOT / 'deploy/environments.json').read_text(encoding='utf-8'))[name]
     if not target['configured']:
         raise RuntimeError('ENVIRONMENT_NOT_CONFIGURED: 正式环境尚未建立，不得使用测试环境替代')
-    if name != 'local' and action in ('deploy', 'rollback') and not authorization.strip():
+    if name != 'local' and action in ('deploy', 'bootstrap', 'rollback') and not authorization.strip():
         raise RuntimeError('REMOTE_AUTHORIZATION_REQUIRED: 必须有用户当次明确部署该环境的指令')
     target['environment'] = name
     if authorization:
@@ -148,16 +148,16 @@ def remote_write(target, action, artifact, manifest, release_id, authorization):
     staging.mkdir()
     (staging / 'target.json').write_text(json.dumps(target), encoding='utf-8')
     files = [ROOT / 'deploy/release_host.py', ROOT / 'deploy/release_probe.py', staging / 'target.json']
-    if action == 'deploy':
+    if action in ('deploy', 'bootstrap'):
         files += [artifact / 'manifest.json', artifact / 'image.tar.gz']
     run(['scp', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', *map(str, files), target['ssh_host'] + ':' + remote + '/'])
     command = 'sudo -n python3 ' + remote + '/release_host.py '
-    if action == 'deploy':
+    if action in ('deploy', 'bootstrap'):
         # 校验上传字节后才导入镜像和切换。
         check = 'import hashlib; from pathlib import Path; p=Path(' + repr(remote + '/image.tar.gz') + '); assert hashlib.sha256(p.read_bytes()).hexdigest() == ' + repr(manifest['archive_sha256'])
         ssh(target, 'python3 -c ' + shlex.quote(check))
         ssh(target, 'sudo -n docker load -i ' + remote + '/image.tar.gz')
-        command += 'apply ' + remote + '/target.json --manifest ' + remote + '/manifest.json'
+        command += ('bootstrap ' if action == 'bootstrap' else 'apply ') + remote + '/target.json --manifest ' + remote + '/manifest.json'
     else:
         command += 'rollback ' + remote + '/target.json --release-id ' + shlex.quote(release_id)
     result = json.loads(ssh(target, command))
@@ -167,7 +167,7 @@ def remote_write(target, action, artifact, manifest, release_id, authorization):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'inspect', 'build', 'deploy', 'verify', 'rollback', 'rename-local'])
+    parser.add_argument('action', choices=['plan', 'inspect', 'build', 'deploy', 'bootstrap', 'verify', 'rollback', 'rename-local'])
     parser.add_argument('--environment', choices=['local', 'test', 'production'], default='local')
     parser.add_argument('--artifact', type=Path, help='已有构建制品目录，含 manifest.json 和 image.tar.gz')
     parser.add_argument('--authorization', default='', help='记录用户本次明确的远端部署指令，不是自动授权开关')
@@ -197,17 +197,22 @@ def main():
             result = host.probe('snapshot()') if args.action == 'inspect' else host.verify()
             if 'assets' in result:
                 result['assets'] = len(result['assets'])
-    elif args.action == 'deploy':
+    elif args.action in ('deploy', 'bootstrap'):
+        if args.action == 'bootstrap' and args.environment != 'production':
+            parser.error('bootstrap 仅用于已登记的首次正式部署')
         if args.environment != 'local' and not args.artifact:
             raise RuntimeError('REMOTE_REQUIRES_REVIEWED_ARTIFACT: 远端必须明确指定已验收制品')
         artifact = args.artifact.resolve() if args.artifact else build(
             args.release_tag, target.get('image_repository', 'evolution-runtime'), preview_version=args.preview_version)
         manifest = validate_artifact(artifact)
         if args.environment == 'production':
-            receipt = artifact / 'test-deployment.json'
+            receipt = artifact / 'local-deployment.json'
             if manifest['dirty'] or not manifest.get('release_tag') or not receipt.exists():
                 raise RuntimeError('PRODUCTION_REQUIRES_TESTED_RELEASE')
-            if json.loads(receipt.read_text())['image_id'] != manifest['image_id']:
+            accepted = json.loads(receipt.read_text(encoding='utf-8'))
+            if (accepted['image_id'] != manifest['image_id']
+                    or accepted['result']['status'] != 'deployed'
+                    or accepted['result']['build'] != manifest['build']):
                 raise RuntimeError('TEST_RECEIPT_MISMATCH')
         if target['transport'] == 'ssh':
             result = remote_write(target, args.action, artifact, manifest, None, args.authorization)
