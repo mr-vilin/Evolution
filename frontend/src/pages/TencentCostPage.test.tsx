@@ -140,7 +140,9 @@ it('管理员切换每日与每周日计划并查看真实单日失败', async (
   expect(screen.getByText('TENCENT_COST_ZERO_UNCONFIRMED')).toBeVisible();
   fireEvent.mouseDown(screen.getByRole('combobox',{name:'采集方式'}));
   fireEvent.click(await screen.findByText('每周日自动采集，截至昨日'));
-  fireEvent.click(screen.getByRole('button',{name:'保存配置'}));
+  const saveWeekly = await screen.findByRole('button',{name:'保存配置'});
+  await waitFor(()=>expect(saveWeekly).toBeEnabled());
+  fireEvent.click(saveWeekly);
   await waitFor(()=>expect(puts[1]).toMatchObject({frequency:'weekly'}));
 });
 
