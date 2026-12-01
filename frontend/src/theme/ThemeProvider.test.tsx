@@ -4,9 +4,12 @@ import { App, Button, Modal, theme } from 'antd';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ThemeProvider, useThemeColors } from './ThemeProvider';
 import { defaultColors, themeStorageKey } from './colors';
+import { buildInfo } from '../buildInfo';
 import DesignStandardsPage from '../pages/DesignStandardsPage';
 
-afterEach(() => { localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+vi.mock('../buildInfo', () => ({ buildInfo: { stage: 'development' } }));
+
+afterEach(() => { buildInfo.stage = 'development'; localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function Probe({ mount }: { mount: () => void }) {
   const { colors, setColor, saveColor, resetColor, reset, storageError } = useThemeColors();
@@ -116,4 +119,32 @@ it('色卡移除独立输入，取色仅预览；重置与勾选分别恢复和�
   expect(screen.getByRole('button', { name: '收起 page-title 代码' }).getAttribute('aria-expanded')).toBe('true');
   fireEvent.click(screen.getByRole('button', { name: '恢复默认颜色' }));
   expect(document.documentElement.style.getPropertyValue('--app-primary')).toBe(defaultColors.primary);
+});
+
+
+it('正式发行统一使用项目八色，忽略浏览器历史配色、预览与跨标签页事件', () => {
+  buildInfo.stage = 'release';
+  const saved = JSON.stringify({ ...defaultColors, primary: '#123456', auxiliary: '#ABCDEF', canvas: '#123456' });
+  localStorage.setItem(themeStorageKey, saved);
+  localStorage.setItem('organization.design-colors.v1', saved);
+  render(<ThemeProvider><App><Probe mount={() => {}} /></App></ThemeProvider>);
+  for (const [role, value] of Object.entries(defaultColors)) {
+    expect(document.documentElement.style.getPropertyValue('--app-' + role)).toBe(value);
+  }
+  fireEvent.click(screen.getByText('改主色'));
+  fireEvent.click(screen.getByText('确认主色'));
+  fireEvent(window, new StorageEvent('storage', { key: themeStorageKey, newValue: saved }));
+  expect(document.documentElement.style.getPropertyValue('--app-primary')).toBe(defaultColors.primary);
+  expect(localStorage.getItem(themeStorageKey)).toBe(saved);
+});
+
+it('正式发行的色彩体系展示项目色值并隐藏个人配色操作', async () => {
+  buildInfo.stage = 'release';
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: async () => '原文' }));
+  await act(async () => { render(<ThemeProvider><App><DesignStandardsPage /></App></ThemeProvider>); });
+  expect(screen.getByText('正式发行版本统一使用项目确认的八色配置。')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '主题色（主色）取色' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '恢复默认颜色' })).toBeNull();
+  const card = document.querySelector('[data-color-role="primary"]')!;
+  expect(card.querySelector('.color-hex')?.textContent).toBe(defaultColors.primary);
 });
