@@ -113,7 +113,8 @@ def test_members_are_paged_deduplicated_and_filtered_by_raw_facts(organization_c
         for index in range(45):
             identifier = f'u{index:02}'
             db.add(Employee(id=identifier, feishu_user_id=identifier, name=f'测试成员{index}',
-                            mobile='+8613800000000' if index == 0 else None,
+                            mobile='+8613800000000' if index in (0, 1) else None,
+                            field_readability={'mobile': 'readable' if index == 0 else 'unreadable'},
                             is_activated=True if index == 0 else False if index == 1 else None,
                             is_frozen=True if index == 0 else None,
                             is_unjoin=False if index == 0 else None,
@@ -136,6 +137,7 @@ def test_members_are_paged_deduplicated_and_filtered_by_raw_facts(organization_c
     def found(**extra):
         return client.get('/admin/api/organization/employees', params={**params, **extra}).json()
     assert found(keyword='  +8613800000000  ')['meta']['total_count'] == 1
+    assert found(keyword='u01')['data'][0]['mobile'] is None
     assert found(keyword='000000')['data'] == []
     assert found(keyword='u00')['data'][0]['user_id'] == 'u00'
     assert found(keyword='试成员')['meta']['total_count'] == 45

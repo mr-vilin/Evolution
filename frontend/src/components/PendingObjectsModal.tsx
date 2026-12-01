@@ -12,7 +12,7 @@ import { formatTableTime } from './SyncPresentation';
 
 interface PendingObject { object_type: string; object_id: string; object_name?: string | null; avatar_url?: string | null; reason_code: string; last_sync_at?: string | null; updated_at?: string | null }
 const reasons: Record<string, string> = {
-  MOBILE_REQUIRED: '手机号缺失或不可读', PRIMARY_DEPARTMENT_INVALID: '主部门不唯一或无效',
+  MOBILE_EMPTY: '手机号为空', MOBILE_INVALID: '手机号格式异常', MOBILE_REQUIRED: '手机号缺失或不可读', PRIMARY_DEPARTMENT_INVALID: '主部门不唯一或无效',
   FEISHU_MEMBERSHIP_UNREADABLE: '所属部门不可读', DEPARTMENT_RELATION_UNREADABLE: '所属部门引用无法确认',
   PARENT_DEPARTMENT_UNREADABLE: '上级部门不可读', FEISHU_NAME_UNREADABLE: '名称缺失或不可读',
   FEISHU_STATUS_UNREADABLE: '人员或部门状态不可读', FEISHU_ID_MISMATCH: '对象标识不一致',

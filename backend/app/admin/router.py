@@ -9,6 +9,7 @@ from app.dependencies import Runtime, get_admin_identity, get_runtime, require_a
 from app.persistence.models import AdminAllowlist, AdminSession, ApiClient, ChangeLog, StoreProfile, SyncJob, SyncJobDetail
 from app.stores.domain import UNSET, InvalidStoreChanges, StorePatch
 from app.stores.service import StoreAdminService
+from app.directory.mobile_visibility import employees_without_visible_mobile, hide_mobile, protect_employee_history
 from app.web import utc_datetime
 from app.config import get_settings
 from app.admin.organization import router as organization_router
@@ -407,6 +408,7 @@ def change_logs(object_type: str | None = None, object_id: str | None = None, so
         rows = list(db.scalars(stmt))
         page = rows[:limit]
         data = [{"id": row.id, "object_type": row.object_type, "object_id": row.object_id, "source": row.source, "actor": row.actor, "job_id": row.job_id, "before": row.before_data, "after": row.after_data, "committed_at": utc_datetime(row.committed_at)} for row in page]
+        data = protect_employee_history(db, data)
         for item in data: item['action']='create' if item['before'] is None else 'delete' if item['after'] is None else 'update'
         return {"data": data, "meta": {"next_cursor": str(page[-1].id) if len(rows) > limit else None}}
 
@@ -489,7 +491,14 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
             raise HTTPException(404, {'code': 'EVENT_NOT_FOUND', 'message': '飞书事件不存在'})
         from app.feishu.event_history import event_detail
         from app.admin.event_directory import event_directory
-        return {'data': {**_event_summary(row), **event_detail(row.payload), **event_directory(db, row)}, 'meta': {}}
+        detail = event_detail(row.payload)
+        if '.user.' in row.event_type:
+            body = row.payload.get('event') or row.payload
+            hidden = any(isinstance(body.get(side), dict) and body[side].get('mobile_visible') is False
+                         for side in ('object', 'old_object'))
+            if hidden or employees_without_visible_mobile(db, [row.object_id]):
+                detail = hide_mobile(detail)
+        return {'data': {**_event_summary(row), **detail, **event_directory(db, row)}, 'meta': {}}
 
 
 @router.post('/sync/events/{event_id}/retry',status_code=202)

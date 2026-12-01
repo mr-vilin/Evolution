@@ -180,7 +180,10 @@ class Worker:
                 for identifier, value in records.items():
                     db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data=value))
             for kind, identifier in candidate.pending:
-                db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data={'pending': True, 'reason': candidate.pending_reasons.get((kind, identifier))}))
+                data = {'pending': True, 'reason': candidate.pending_reasons.get((kind, identifier))}
+                if kind == 'employee' and identifier in candidate.unavailable_mobiles:
+                    data['mobile_readability'] = candidate.unavailable_mobiles[identifier]
+                db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data=data))
 
     def _staged_candidate(self, job):
         """恢复已有规范化候选；没有完整检查点时返回 None 触发重新采集。"""
@@ -192,6 +195,8 @@ class Worker:
         for row in rows:
             if row.normalized_data.get('pending') is True:
                 result.pending.append((row.object_type, row.source_id))
+                if row.object_type == 'employee' and row.normalized_data.get('mobile_readability') in ('unreadable', 'not_collected'):
+                    result.unavailable_mobiles[row.source_id] = row.normalized_data['mobile_readability']
                 if row.normalized_data.get('reason'):
                     result.pending_reasons[(row.object_type, row.source_id)] = row.normalized_data['reason']
             elif row.object_type == 'department':

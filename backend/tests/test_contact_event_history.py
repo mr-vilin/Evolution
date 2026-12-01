@@ -112,7 +112,9 @@ def test_conflicting_order_requires_current_detail(sessions, events, latest, exp
 
 
 def test_event_body_and_custom_changes_preserve_original_values(sessions):
-    from app.persistence.models import EventInbox
+    from app.persistence.models import Employee, EventInbox
+    with sessions.begin() as db:
+        db.add(Employee(id='u', feishu_user_id='u', name='成员', field_readability={'mobile': 'readable'}))
     old = {'custom_attrs': [{'id': 'x', 'value': {'text': 'old'}}]}
     new = {'user_id': 'u', 'mobile': '123456789', 'custom_attrs': [
         {'id': 'x', 'value': {'text': 'new'}, 'type': 'TEXT'}],
@@ -138,13 +140,14 @@ def test_scope_event_keeps_groups_and_unknown_fields(sessions):
     assert detail(sessions, 'scope')['payload']['event'] == body
 
 
-def test_relation_event_and_departure_preserve_profile(sessions):
+@pytest.mark.parametrize('hide_mobile', [False, True])
+def test_relation_event_and_departure_preserve_profile(sessions, hide_mobile):
     from app.persistence.models import Department, Employee, EmployeeDepartment
     with sessions.begin() as db:
         for identifier in ('a', 'b'):
             db.add(Department(id=identifier, feishu_department_id=identifier, name=identifier, sync_quality='complete'))
         db.flush()
-        db.add(Employee(id='u', feishu_user_id='u', name='A', mobile='1234',
+        db.add(Employee(id='u', feishu_user_id='u', name='A', mobile='1234', field_readability={'mobile': 'readable'},
                         primary_department_id='a', sync_quality='complete'))
         db.flush()
         db.add(EmployeeDepartment(employee_id='u', department_id='a', is_primary=True))
@@ -156,12 +159,47 @@ def test_relation_event_and_departure_preserve_profile(sessions):
     with sessions() as db:
         assert db.get(Employee, 'u').primary_department_id == 'b'
         assert db.get(EmployeeDepartment, ('u', 'b')).is_primary
-    deliver(sessions, 'exit', {}, {'user_id': 'u', 'status': {'is_resigned': True}}, 2000, kind='user', action='deleted')
+    departure = {'user_id': 'u', 'status': {'is_resigned': True}}
+    if hide_mobile:
+        departure['mobile_visible'] = False
+    deliver(sessions, 'exit', {'mobile': '1234'}, departure, 2000, kind='user', action='deleted')
+    if hide_mobile:
+        assert '1234' not in str(detail(sessions, 'exit')['payload'])
+        assert '1234' not in str(detail(sessions, 'exit')['changes'])
     assert worker.step()
     with sessions() as db:
         assert db.get(Employee, 'u').status == 'inactive'
-        assert db.get(Employee, 'u').mobile == '1234'
+        assert db.get(Employee, 'u').mobile == (None if hide_mobile else '1234')
         assert not db.get(EmployeeDepartment, ('u', 'b')).is_active
+
+
+@pytest.mark.parametrize('bad_field', [None, 'department_ids', 'name'])
+def test_detail_revokes_mobile_even_if_other_employee_facts_are_deferred(sessions, bad_field):
+    from app.persistence.models import Employee, PendingFact
+    from app.sync.collector import Collector
+    from unittest.mock import Mock
+
+    with sessions.begin() as db:
+        db.add(Employee(id='u', feishu_user_id='u', name='成员', mobile='1234',
+                        field_readability={'mobile': 'readable'}, sync_quality='complete'))
+    raw = {'user_id': 'u', 'name': '成员', 'mobile_visible': False, 'mobile': '1234',
+           'status': {'is_resigned': False, 'is_activated': False}, 'department_ids': []}
+    if bad_field == 'department_ids':
+        raw.update(department_ids=['unresolved'], orders=[{'department_id': 'unresolved', 'is_primary_dept': True}])
+    if bad_field == 'name':
+        raw.pop('name')
+    api = Mock()
+    def detail_response(kind, identifier):
+        if kind == 'department':
+            raise RuntimeError('FEISHU_DETAIL_MISSING')
+        return raw
+    api.detail.side_effect = detail_response
+    deliver(sessions, 'hide', {}, {'user_id': 'u', 'mobile_visible': False}, 1000, kind='user')
+    assert worker_for(sessions, Collector(api, False)).step()
+    with sessions() as db:
+        person = db.get(Employee, 'u')
+        assert person.mobile is None and person.field_readability['mobile'] == 'unreadable'
+        assert (db.get(PendingFact, ('employee', 'u')) is not None) == (bad_field is not None)
 
 
 def test_new_publication_during_detail_read_forces_second_read(sessions):

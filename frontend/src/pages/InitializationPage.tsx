@@ -46,6 +46,19 @@ function FieldCheckResults({ items, requirements }: { items: CheckItem[]; requir
     { title: '校验结果', key: 'status', width: 164, render: (_, row) => {
       const passed = row.items.filter(item => item.status === 'passed').length;
       const failed = row.items.some(item => item.status === 'failed');
+      if (row.key === 'user:mobile' && row.items.some(item => item.readability)) {
+        const readable = row.items.filter(item => item.status === 'passed' && item.readability === 'readable').length;
+        const pending = row.items.some(item => item.status === 'pending');
+        let label = '已通过';
+        if (failed) label = '未通过';
+        else if (pending) label = '未校验';
+        else if (!readable) label = '尚未验证手机号读取能力';
+        else if (readable < row.items.length) label = '部分可读';
+        return <>
+          <Tag variant="filled" color={failed ? 'error' : readable === row.items.length ? 'success' : 'warning'}>{label}</Tag>
+          <div className="initialization-muted">可读 {readable} / {row.items.length}</div>
+        </>;
+      }
       if (row.items.some(item => item.readability && item.readability !== 'readable')) return <Tag variant="filled" color="warning">含未知信息（可缺省）</Tag>;
       if (row.items.length === 0) return <Tag variant="filled">待校验</Tag>;
       const allPassed = passed === row.items.length;

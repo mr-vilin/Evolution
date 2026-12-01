@@ -272,7 +272,8 @@ class InitializationService:
             users = [self.api.detail('user', i) for i in sorted(user_ids)[:3]]
             departments = [self.api.detail('department', item['open_department_id']) for item in children]
             return [check_item('departments', '部门结构试读', True, f'已读取 {len(departments)} 个部门样本；无子部门时核验根结构'),
-                    check_item('employees', '人员详情试读', bool(users), f'已读取 {len(users)} 个人员样本' if users else '没有可读取的人员样本，请检查权限')], {'samples': {'users': users, 'departments': departments}}
+                    check_item('employees', '人员详情试读', bool(users), f'已读取 {len(users)} 个人员样本' if users else '没有可读取的人员样本，请检查权限')], {'samples': {'users': [{'user_id': u['user_id']} for u in users],
+                        'departments': [{'open_department_id': d['open_department_id']} for d in departments]}}
         return self._check_fields(flow, mappings)
 
     def _check_fields(self, flow, mappings):
@@ -317,6 +318,10 @@ class InitializationService:
                     validator(raw, mappings, definitions, field_results=items)
                 else:
                     validator(raw, field_results=items)
+        phones = [item for item in items if item.get('field') == 'mobile' and item.get('object_type') == 'user']
+        if phones and all(item['status'] == 'passed' and item['readability'] != 'readable' for item in phones):
+            items.append(check_item('mobile_capability', '手机号读取能力', False,
+                                    '尚未验证手机号读取能力，请指定一名手机号可见的成员重新检测'))
         return items, {'definitions': definitions}
 
     def start(self, actor):

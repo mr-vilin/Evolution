@@ -171,7 +171,7 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
     payload = {'header': {'create_time': '1795827600000'}, 'object': {'user_id': 'u1'}}
     with sqlite_sessions.begin() as db:
         db.add_all([
-            Employee(id='local-u1', feishu_user_id='u1', name='事件员工', avatar_url='https://example.test/u1.png'),
+            Employee(id='local-u1', feishu_user_id='u1', name='事件员工', field_readability={'mobile': 'readable'}, avatar_url='https://example.test/u1.png'),
             Department(id='local-d1', feishu_department_id='d1', name='事件部门'),
             EventInbox(event_id='e-older', event_type='contact.user.updated_v3', object_id='u1',
                        payload=payload, status='succeeded', attempts=1, received_at=now),
@@ -232,5 +232,12 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
             assert record['raw_records'][0]['after']['mobile'] == '12345678901'
         assert client.get('/admin/api/organization-changes',
                           params={'event_id': 'e-tie'}).json()['meta']['total'] == 0
+        with sqlite_sessions.begin() as db:
+            db.get(Employee, 'local-u1').field_readability = {'mobile': 'unreadable'}
+        hidden = client.get('/admin/api/organization-changes',
+                            params={'event_id': 'e-older', 'object_type': 'employee'}).json()['data'][0]
+        assert '12345678901' not in str(hidden)
+        assert hidden['raw_records'][0]['after']['name'] == '新名称'
+
     finally:
         app.dependency_overrides.clear()

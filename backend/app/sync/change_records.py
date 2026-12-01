@@ -4,6 +4,7 @@ from collections import defaultdict
 from sqlalchemy import select
 
 from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, EventInbox, LoginIdentity, SyncJob
+from app.directory.mobile_visibility import protect_employee_history
 from app.web import utc_datetime
 
 
@@ -251,6 +252,13 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, reco
         rows = list(groups.values())
     start = (page - 1) * page_size
     result = rows[start:start + page_size]
+    if object_type == 'employee':
+        if view == 'grouped':
+            protected = protect_employee_history(db, [{**group, 'object_type': object_type} for group in result])
+            for group, safe in zip(result, protected):
+                group['records'] = safe['records']
+        else:
+            result = protect_employee_history(db, result)
     records = [record for group in result for record in group['records']] if view == 'grouped' else result
     event_ids = {record['event_id'] for record in records if record['event_id']}
     if event_ids:

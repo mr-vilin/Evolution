@@ -133,7 +133,8 @@ class OrganizationService:
             account_counts = self._account_counts(db, self._members(department_id, scope_descendants))
             if keyword:
                 stmt = stmt.where(or_(Employee.name.contains(keyword, autoescape=True),
-                                      Employee.mobile == keyword, Employee.feishu_user_id == keyword))
+                                      (Employee.mobile == keyword) & (Employee.field_readability['mobile'].as_string() == 'readable'),
+                                      Employee.feishu_user_id == keyword))
             account_status = filters.get('account_status', 'all')
             if view_status == 'none' and account_status != 'all':
                 stmt = stmt.where(self._account_conditions()[account_status])
