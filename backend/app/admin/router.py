@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
@@ -58,7 +59,8 @@ def sync_preflight(identity=Depends(get_admin_identity), runtime=Depends(get_run
 
 
 @router.get('/sync/jobs')
-def list_sync_jobs(status: str | None = None, limit: int = Query(50, ge=1, le=200), type: str | None = None, phase: str | None = None, cursor: str | None = None, identity=Depends(get_admin_identity), runtime=Depends(get_runtime), page: int | None = Query(None, ge=1), keyword: str | None = None, sort: str = Query('desc', pattern='^(asc|desc)$')):
+def list_sync_jobs(status: str | None = None, limit: int = Query(50, ge=1, le=200), type: str | None = None, phase: str | None = None, cursor: str | None = None, identity=Depends(get_admin_identity), runtime=Depends(get_runtime), page: int | None = Query(None, ge=1), keyword: str | None = None, sort: str = Query('desc', pattern='^(asc|desc)$'),
+                   sort_by: Literal['create_time', 'started_at', 'finished_at'] = 'create_time'):
     with runtime.sessions() as db:
         stmt = select(SyncJob)
         if status == 'completed_with_errors':
@@ -76,8 +78,11 @@ def list_sync_jobs(status: str | None = None, limit: int = Query(50, ge=1, le=20
         if isinstance(page, int):
             from sqlalchemy import func
             count = db.scalar(select(func.count()).select_from(stmt.subquery()))
-            order = SyncJob.create_time.asc() if sort == 'asc' else SyncJob.create_time.desc()
+            column = {'create_time': SyncJob.create_time, 'started_at': SyncJob.started_at, 'finished_at': SyncJob.finished_at}[sort_by]
+            order = column.asc() if sort == 'asc' else column.desc()
             id_order = SyncJob.id.asc() if sort == 'asc' else SyncJob.id.desc()
+            if sort_by != 'create_time':
+                stmt = stmt.order_by(column.is_(None))
             rows = list(db.scalars(stmt.order_by(order, id_order).offset((page-1)*limit).limit(limit)))
             from app.admin.sync_views import add_job_context
             return {'data': add_job_context(db, rows, [_job_summary(row) for row in rows]), 'meta': {'total_count': count}}
@@ -354,6 +359,7 @@ def list_organization_changes(
         object_type: str = Query('employee', pattern='^(employee|department)$'),
         object_id: str | None = Query(None, max_length=191),
         event_id: str | None = Query(None, max_length=191),
+        record_id: int | None = Query(None, ge=1, le=9223372036854775807),
         keyword: str | None = Query(None, max_length=255),
         source: str | None = Query(None, pattern='^(initialize|full|subtree|reconcile|event)$'),
         action: str | None = Query(None, pattern='^(create|update|deactivate|reactivate)$'),
@@ -370,7 +376,7 @@ def list_organization_changes(
         raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '开始时间不能晚于结束时间'})
     with runtime.sessions() as db:
         return organization_changes(
-            db, object_type=object_type, object_id=object_id, event_id=event_id, keyword=keyword, source=source,
+            db, object_type=object_type, object_id=object_id, event_id=event_id, record_id=record_id, keyword=keyword, source=source,
             action=action, actor=actor, view=view, page=page, page_size=page_size,
             committed_after=committed_after.astimezone(timezone.utc).replace(tzinfo=None) if committed_after else None,
             committed_before=committed_before.astimezone(timezone.utc).replace(tzinfo=None) if committed_before else None,

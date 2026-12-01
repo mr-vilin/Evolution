@@ -98,7 +98,7 @@ export default function FeishuEventDetailPage() {
     }
     return [{ field, before: previous, after: next }];
   });
-  return <PageHeader className="sync-page" area="组织管理" title="飞书事件详情"
+  return <PageHeader className="sync-page feishu-event-detail" area="组织管理" title="飞书事件详情"
     subTitle={event && <Space size={4}><span>事件ID：{event.event_id}</span><CopyValue label="事件 ID" value={event.event_id} /></Space>}
     extra={<Link to="/feishu-events">返回飞书事件</Link>}>
     <ResourceState {...resource} loading={resource.loading && !event}>{event && <>

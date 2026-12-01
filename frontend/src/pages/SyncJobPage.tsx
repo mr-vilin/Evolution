@@ -1,17 +1,36 @@
 import { Link, useParams } from '@umijs/max';
 import { useEffect, useState, type Key } from 'react';
-import { Alert, App, Button, Card, Descriptions, Input, Select, Space, Tooltip } from 'antd';
+import { Alert, App, Badge, Button, Card, Descriptions, Input, Modal, Select, Space, Tag, Tooltip } from 'antd';
 import type { SyncJob, SyncJobDetail } from '../domain';
-import { request } from '../services/http';
+import { query, request } from '../services/http';
 import { useResource } from '../services/useResource';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
 import { AdaptiveTableCard } from '../components/AdaptiveTableCard';
 import { CopyValue } from '../components/CopyValue';
 import { EmployeeIdentity } from '../components/EmployeeIdentity';
-import { ReloadOutlined } from '@ant-design/icons';
-import { SyncChanges } from '../components/SyncChanges';
-import { formatTableTime, label, resultLabels, SyncProgress, SyncStatus, syncPhases, syncTypes } from '../components/SyncPresentation';
+import { FileTextOutlined, InfoCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ChangeDetails, type OrganizationChange } from '../components/ChangeDetails';
+import { RawChangeDiff } from '../components/RawChangeDiff';
+import { TableActionButton } from '../components/TableActionButton';
+import { formatTableTime, label, SyncProgress, SyncStatus, syncPhases, syncTypes } from '../components/SyncPresentation';
+
+const changeTypes = { unchanged: '无变化', create: '新增', update: '更新', delete: '删除' };
+const changeColors = { unchanged: 'default', create: 'success', update: 'processing', delete: 'error' };
+const changeOptions = [
+  { value: 'unchanged', label: '无变化' }, { value: 'changed', label: '有变化' },
+  { value: 'create', label: '新增' }, { value: 'update', label: '更新' }, { value: 'delete', label: '删除' },
+];
+
+function SyncRecordDetails({ objectType, recordId }: { objectType: string; recordId: number }) {
+  const resource = useResource<OrganizationChange[]>('/admin/api/organization-changes' + query({
+    object_type: objectType, record_id: recordId,
+  }));
+  const record = resource.data?.[0];
+  return <ResourceState {...resource} empty={resource.data !== null && !record}>
+    {record && <ChangeDetails record={record} />}
+  </ResourceState>;
+}
 
 export function SyncJobPage() {
   const { id } = useParams<{ id: string }>();
@@ -19,10 +38,15 @@ export function SyncJobPage() {
   const detail = useResource<SyncJob>(id ? `/admin/api/sync/jobs/${encodeURIComponent(id)}` : null, true);
   const [objectType, setObjectType] = useState('employee');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<string>();
+  const [changeFilter, setChangeFilter] = useState<string | undefined>('changed');
   const [keyword, setKeyword] = useState('');
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<readonly Key[]>([]);
+  function changePage(next: number) {
+    setPage(next);
+    setExpanded([]);
+  }
+  const [rawRow, setRawRow] = useState<SyncJobDetail | null>(null);
   useEffect(() => {
     if (!detail.data || !['queued', 'running'].includes(detail.data.status)) return;
     const timer = window.setInterval(detail.reload, 3000);
@@ -36,47 +60,91 @@ export function SyncJobPage() {
   }
   const job = detail.data;
   const rows = job?.details ?? [];
-  const displayed = rows.filter(row => row.object_type === objectType && (!result || row.action === result) && [row.object_name, row.object_id].some(value => value?.toLocaleLowerCase().includes(keyword.trim().toLocaleLowerCase())));
-  return <PageHeader className="sync-page" area="组织管理" title="同步任务详情" description="按对象查看处理结果与已提交的字段变更。" extra={<Space><Link to="/sync">返回组织同步</Link>{job?.status === 'failed' && job.type !== 'initialize' && <Button danger loading={busy} onClick={retry}>重试任务</Button>}<Button onClick={detail.reload}>刷新</Button></Space>}>
+  const search = keyword.trim().toLocaleLowerCase();
+  const displayed = rows.filter(row => {
+    const change = row.change_type;
+    const matchesChange = changeFilter === 'changed'
+      ? change === 'create' || change === 'update' || change === 'delete'
+      : !changeFilter || change === changeFilter;
+    return row.object_type === objectType && matchesChange
+      && [row.object_name, row.object_id].some(value => value?.toLocaleLowerCase().includes(search));
+  });
+  return <PageHeader className="sync-page sync-job-detail" area="组织管理" title="同步任务详情" extra={<Space>
+    <Link to="/sync">返回组织同步</Link>
+    {job?.status === 'failed' && job.type !== 'initialize' && <Button danger loading={busy} onClick={retry}>重试任务</Button>}
+  </Space>}>
     <ResourceState {...detail} loading={detail.loading && !job}>{job && <>
-      <Card><Descriptions column={{ xs: 1, md: 2, xl: 3 }} items={[
-        { key: 'type', label: '类型', children: label(syncTypes, job.type) },
+      <Card title="基本信息"><Descriptions column={{ xs: 1, sm: 1, md: 3 }} items={[
+        { key: 'type', label: '任务类型', children: label(syncTypes, job.type) },
+        { key: 'scope', label: '任务范围', children: job.root_department_name ? `${job.root_department_name}及后代` : job.root_department_id ?? '全企业' },
         { key: 'trigger', label: '触发机制', children: job.trigger_label ?? '—' },
-        { key: 'executor', label: '执行人', children: job.executor_name ?? '—' },
-        { key: 'status', label: '状态', children: <SyncStatus value={job.status === 'succeeded' && job.failure_count ? 'completed_with_errors' : job.status} /> },
-        { key: 'phase', label: '阶段', children: label(syncPhases, job.phase) },
-        { key: 'scope', label: '范围', children: job.root_department_name ? `${job.root_department_name}及后代` : job.root_department_id ?? '全企业' },
+        { key: 'executor', label: '执行人', children: job.executor_name && job.executor_name !== '系统'
+          ? <EmployeeIdentity name={job.executor_name} avatar={job.executor_avatar_url} /> : job.executor_name || '-' },
+        { key: 'phase', label: '执行阶段', children: label(syncPhases, job.phase) },
+        { key: 'attempts', label: '执行次数', children: job.execution_count ?? '—' },
+        { key: 'progress', label: '进度', children: <SyncProgress job={job} /> },
+        { key: 'status', label: '任务状态', span: 'filled', children: <SyncStatus value={job.status === 'succeeded' && job.failure_count ? 'completed_with_errors' : job.status} /> },
         { key: 'start', label: '开始时间', children: formatTableTime(job.started_at) },
         { key: 'end', label: '结束时间', children: formatTableTime(job.finished_at) },
-        { key: 'retry', label: '重试次数', children: job.retry_count ?? 0 },
-        { key: 'progress', label: '进度', span: 'filled', children: <SyncProgress job={job} /> },
       ]} /></Card>
       {(job.error_code || (job.failure_count ?? 0) > 0) && <Alert className="block-gap" showIcon type="warning" title={job.status === 'failed' ? '任务未全部完成，已入库的批次保留' : '存在异常对象，请检查处理结果'} description={job.error_detail || job.error_code || `有 ${job.failure_count} 个对象待核验`} />}
-      <div className="sync-section">
-        <AdaptiveTableCard<SyncJobDetail> title="对象处理结果" rowKey={row => String(row.id ?? row.object_type + ':' + row.object_id)}
-          dataSource={displayed} pagination={{ current: Math.min(page, Math.max(1, Math.ceil(displayed.length / 20))), pageSize: 20, onChange: setPage, showSizeChanger: false }}
-          scroll={{ x: 850 }} expandable={{
-            rowExpandable: row => Boolean(row.changes?.length),
-            expandedRowKeys: expanded, onExpandedRowsChange: setExpanded,
-            expandedRowRender: row => <SyncChanges changes={row.changes ?? []} />,
-            columnTitle: '变更',
-          }} columns={[
-            { key: 'name', title: objectType === 'employee' ? '成员' : '部门', fixed: 'left', width: 180, render: (_, row) => <Space size={4}>{objectType === 'employee' ? <EmployeeIdentity name={row.object_name ?? row.object_id} /> : row.object_name || row.object_id}<CopyValue label="对象 ID" value={row.object_id} /></Space> },
-            { key: 'result', title: '处理结果', render: (_, row) => <SyncStatus result value={row.action ?? (row.status === 'failed' ? 'failed' : 'pending')} /> },
-            { key: 'changes', title: '关联记录', render: (_, row) => <span className="sync-caption">{row.changes?.length ? row.changes.length + ' 条（展开查看字段差异）' : row.status === 'succeeded' ? '无内容变更' : '暂无已提交变更'}</span> },
-            { key: 'error', title: '错误信息', ellipsis: true, render: (_, row) => <Tooltip title={row.error_message || row.error_code}><span tabIndex={0}>{row.error_message || row.error_code || '-'}</span></Tooltip> },
+      <div className="sync-section sync-results">
+        <AdaptiveTableCard<SyncJobDetail> atPageEnd title="同步结果" rowKey={row => String(row.id ?? row.object_type + ':' + row.object_id)}
+          dataSource={displayed} pagination={{ current: Math.min(page, Math.max(1, Math.ceil(displayed.length / 20))), pageSize: 20, onChange: changePage, showSizeChanger: false }}
+          expandable={{
+            rowExpandable: row => Boolean(row.record_ids?.length),
+            expandedRowKeys: expanded,
+            onExpandedRowsChange: setExpanded,
+            expandedRowRender: (row, _index, _indent, isExpanded) => isExpanded && row.record_ids?.map(recordId =>
+              <div key={recordId}>
+                {row.record_ids!.length > 1 && <span className="sync-caption">#{recordId}</span>}
+                <SyncRecordDetails objectType={row.object_type} recordId={recordId} />
+              </div>),
+          }}
+          scroll={{ x: 960 }} columns={[
+            { key: 'name', title: '对象名称', fixed: 'left', width: 180, render: (_, row) => <Space size={4}>
+              {row.object_type === 'employee' ? <EmployeeIdentity name={row.object_name || row.object_id} avatar={row.avatar_url} /> : row.object_name || row.object_id}
+              <CopyValue label="对象 ID" value={row.object_id} /></Space> },
+            { key: 'change', title: '变更类型', width: 110, render: (_, row) => row.change_type
+              ? <Tag variant="filled" color={changeColors[row.change_type]}>{changeTypes[row.change_type]}</Tag> : '—' },
+            { key: 'status', title: '处理结果', width: 120, render: (_, row) => {
+              if (row.status === 'succeeded') return <Tag color="success">成功</Tag>;
+              if (row.status !== 'failed') return <Tag>待处理</Tag>;
+              return <Space size={4}><Tag color="error">失败</Tag>
+                <Tooltip title={[row.error_message, row.error_code].filter(Boolean).join(' · ') || '未记录错误信息'} trigger={['hover', 'focus']}>
+                  <InfoCircleOutlined tabIndex={0} aria-label="查看错误信息" />
+                </Tooltip></Space>;
+            } },
+            { key: 'records', title: '变更记录', render: (_, row) => row.record_ids?.length
+              ? <Space size={8} wrap>{row.record_ids.map(recordId => <Link key={recordId}
+                to={'/logs' + query({ object_type: row.object_type, record_id: recordId })}>#{recordId}</Link>)}</Space> : '—' },
+            { key: 'time', title: '执行时间', width: 180, render: (_, row) =>
+              <span className="sync-caption">{row.finished_at ? formatTableTime(row.finished_at) : '—'}</span> },
+            { key: 'raw', title: '操作', fixed: 'right', width: 96, render: (_, row) => row.changes?.length
+              ? <TableActionButton size="small" tooltip="查看原始记录" aria-label="查看原始记录"
+                icon={<FileTextOutlined />} onClick={() => setRawRow(row)} />
+              : <Tooltip title="暂无原始变更记录"><span tabIndex={0}><Button type="text" size="small" disabled
+                aria-label="查看原始记录" icon={<FileTextOutlined />} /></span></Tooltip> },
           ]}>
           <div className="sync-toolbar">
-            <Space size={8} wrap><Select aria-label="对象类型" style={{ width: 168 }} value={objectType} onChange={value => { setObjectType(value); setPage(1); setExpanded([]); }} options={[
-              { value: 'employee', label: '成员（' + rows.filter(row => row.object_type === 'employee').length + '）' },
-              { value: 'department', label: '部门（' + rows.filter(row => row.object_type === 'department').length + '）' },
+            <Space size={8} wrap><Select aria-label="对象类型" style={{ width: 168 }} value={objectType} onChange={value => { setObjectType(value); changePage(1); }} options={[
+              { value: 'employee', label: <Space size={4}><span>成员</span>
+                <Badge color="var(--color-text-disabled)" count={rows.filter(row => row.object_type === 'employee').length} showZero overflowCount={Number.MAX_SAFE_INTEGER} />
+              </Space> },
+              { value: 'department', label: <Space size={4}><span>部门</span>
+                <Badge color="var(--color-text-disabled)" count={rows.filter(row => row.object_type === 'department').length} showZero overflowCount={Number.MAX_SAFE_INTEGER} />
+              </Space> },
             ]} />
-            <Select aria-label="处理结果" allowClear placeholder="全部结果" value={result} style={{ width: 140 }} onChange={value => { setResult(value); setPage(1); }} options={Object.entries(resultLabels).map(([value, label]) => ({ value, label }))} />
+            <Select aria-label="变更类型" allowClear placeholder="全部变更类型" value={changeFilter} style={{ width: 140 }}
+              onChange={value => { setChangeFilter(value); changePage(1); }} options={changeOptions} />
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新处理结果" onClick={detail.reload} /></Tooltip></Space>
-            <Input.Search allowClear value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1); }} placeholder="搜索名称或对象 ID" style={{ maxWidth: 260 }} />
+            <Input.Search allowClear value={keyword} onChange={event => { setKeyword(event.target.value); changePage(1); }} placeholder="搜索名称或对象 ID" style={{ maxWidth: 260 }} />
           </div>
         </AdaptiveTableCard>
       </div>
+      <Modal title="原始记录 JSON" width={1100} open={Boolean(rawRow)} onCancel={() => setRawRow(null)} footer={null}>
+        {rawRow && <RawChangeDiff key={rawRow.id} records={rawRow.changes ?? []} />}
+      </Modal>
     </>}</ResourceState>
   </PageHeader>;
 }
