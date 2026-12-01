@@ -71,8 +71,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(release.environment('local', 'deploy', '')['root'], str(release.ROOT))
 
     def test_production_is_not_test_alias_even_with_authorization(self):
-        with self.assertRaisesRegex(RuntimeError, 'ENVIRONMENT_NOT_CONFIGURED'):
-            release.environment('production', 'deploy', '用户明确要求部署正式环境')
+        target = release.environment('production', 'deploy', '用户明确要求部署正式环境')
+        self.assertEqual(target['ssh_host'], 'bjbh')
+        self.assertEqual(target['root'], '/srv/evolution')
+        with self.assertRaisesRegex(RuntimeError, 'REMOTE_AUTHORIZATION_REQUIRED'):
+            release.environment('production', 'bootstrap', '')
 
     def test_schema_and_active_jobs_block(self):
         with self.assertRaisesRegex(RuntimeError, 'MIGRATION_REQUIRED'):

@@ -8,20 +8,20 @@
 
 ## 环境台账
 
-本地核实日期为 2026-11-20，远端列采用 2026-10-26 的历史快照。日期均为北京时间。
+本地核实日期为 2026-11-20，远端运行快照以 2026-10-26 的历史记录为基础，生产目标及线上测试停机状态于 2026-12-01 更新。日期均为北京时间。
 
 | 项目 | 本地 Docker | 线上测试 | 正式 |
 | --- | --- | --- | --- |
-| 状态 | 已建立，Docker Desktop Linux | 已建立，腾讯云测试主机 | 用户确认尚未建立，脚本禁用 |
-| 主机入口 | 当前 Windows 开发机 | SSH 别名 `tencent_test_col`，既有可信主机密钥 | 待确认 |
-| 部署目录 | 仓库根目录 | `/srv/organization-directory` | 待确认 |
-| Compose | `compose.yaml` | `compose.json` | 待确认 |
-| Compose 项目 | `evolution` | `organization-directory` | 待确认；不得与测试数据卷混用 |
-| 应用入口 | `http://127.0.0.1:8000`；仅用于本机检查，正式登录 HTTPS 入口待登记 | `https://test-organization.bzg.company` | 待确认独立 HTTPS 域名与回调 |
+| 状态 | 已建立，Docker Desktop Linux | 已建立，app/MCP 已停，MySQL 仍运行 | 已登记目标及配置路径，待完成首次部署 |
+| 主机入口 | 当前 Windows 开发机 | SSH 别名 `tencent_test_col`，既有可信主机密钥 | SSH 别名 `bjbh` |
+| 部署目录 | 仓库根目录 | `/srv/organization-directory` | `/srv/evolution` |
+| Compose | `compose.yaml` | `compose.json` | 计划使用 `compose.yaml` |
+| Compose 项目 | `evolution` | `organization-directory` | `evolution`，生产数据卷 `evolution-production-mysql-data` |
+| 应用入口 | `http://127.0.0.1:8000`；仅用于本机检查，正式登录 HTTPS 入口待登记 | `https://test-organization.bzg.company` | `https://evolution.bzg.company`，登录回调为 `/admin/auth/callback` |
 | 容器 | app、mcp、mysql；migrate 为一次性服务 | 同左 | 沿用既定拓扑，实例与凭据独立 |
 | 数据库 | `evolution`，应用账号 `evolution`。实测 `0022_mysql_general_ci`（MySQL 8.4.11） | 实测 `0010_initialization_wizard`；MySQL 8.4.11 | 待创建及实测，不能假定同测试 |
 | 最近镜像 | `evolution-runtime:release-20261120-093830-b44b7fe9`（0.4.0 开发构建） | `organization-directory-runtime:coverage-20261026-01` | 无 |
-| 凭据来源 | 仓库 `.env` 和 Docker Desktop 当前身份 | 远端原 Compose／受限配置、SSH 当前身份、`sudo -n docker` | 独立配置，禁止复制测试凭据 |
+| 凭据来源 | 仓库 `.env` 和 Docker Desktop 当前身份 | 远端原 Compose／受限配置、SSH 当前身份、`sudo -n docker` | `/srv/evolution/.env`，权限 `0600`，独立生产凭据 |
 
 这里的版本和镜像是核实快照；每次运行 `inspect` 获取当前状态。`AGENT_ENVIRONMENT` 是能力安全策略字段，不能据它的值认定部署主机是测试或正式环境。
 
@@ -38,7 +38,7 @@
 - Windows：仓库 `backend/.venv/Scripts/python.exe`（Python 3.13）、Node.js 24、Docker Desktop Linux、Docker Compose、OpenSSH。远端需要 Python 3 与非交互 sudo Docker 权限。
 - `build-images.json` 固定此前已经跑通的官方 ECR Node 24 / Python 3.13 镜像摘要。构建脚本只替换 Dockerfile 的 FROM 地址，不复制维护第二份 Dockerfile；基础镜像升级需更新该文件并验证。
 - `build` 从 Git 受控与未忽略文件生成源码快照，包含 backend、frontend、deploy、scripts 和构建入口，不携带 `.env`、本机依赖、缓存或 Git 历史。制品保存于 `.cache/artifacts/<release-id>/`，包含逐文件 SHA-256、提交、dirty、schema head、镜像 ID、构建信息和镜像压缩包校验值。
-- 每次构建使用独立标签，禁止覆盖既有制品。测试、正式部署必须明确传入制品目录。正式环境启用后必须使用干净版本标签构建，并提升已成功部署测试的同一个镜像，不现场重建。
+- 每次构建使用独立标签，禁止覆盖既有制品。测试、正式部署必须明确传入制品目录。正式环境必须使用干净版本标签构建。2026-12-01 用户确认本地 Docker 同时承担开发和测试环境，正式发布提升同一已通过本地部署与核验的镜像，不现场重建。
 - 制品同时记录构建端 `image_id` 与从 Docker 导出包读取的 `image_config_id`。containerd 和经典存储可能对同一制品返回不同 ID；目标端必须匹配其中一个摘要，随后以目标端实际 ID 固定 Compose 并核验运行容器。传输仍校验完整压缩包 SHA-256，不因 ID 表示差异跳过制品校验。
 
 ## 本地 Docker 改名（2026-11-16）
@@ -81,7 +81,7 @@ backend/.venv/Scripts/python.exe deploy/release.py rollback --release-id <releas
 backend/.venv/Scripts/python.exe deploy/release.py rollback --environment test --release-id <release-id> --authorization "用户明确要求回退本次测试发布"
 ```
 
-`<release-id>` 是占位符，替换成 build 输出的真实目录名。远端回退与发布都是写入，需要当次授权。正式环境当前无可执行命令；配置建立、备份策略确认后才允许开启 `configured`。
+`<release-id>` 是占位符，替换成 build 输出的真实目录名。远端回退与发布都是写入，需要当次授权。首次正式部署先在独立新空库中执行迁移及备份恢复核验，再使用 `release.py bootstrap --environment production --artifact <制品目录> --authorization <授权说明>` 启动应用并验证。后续升级使用 deploy。
 
 ## 每次发布的固定步骤
 
@@ -124,7 +124,7 @@ FEISHU_RECONCILE_ON_RECONNECT=false
 ## 当前限制和验收边界
 
 - 2026-10-26 用户后续明确授权本地加密备份、恢复演练、`0009 → 0010` 迁移及发布，已完成。当前 pending / cleanup_required，业务数据保留，未清理或同步，见[本地发布记录](../docs/architecture/local-initialization-deployment-2026-10-26.md)。未来迁移仍需单独授权。
-- 正式环境尚未建立，首次建库、初始化、TLS、备份存储与恢复演练不在常规镜像更新脚本中。创建后分别核实主机、目录、独立配置与数据库，更新台账并演练，才允许正式发布。
+- 正式环境已登记主机、目录和域名。首次建库、迁移、TLS 和备份恢复演练单独完成后，使用 bootstrap 启动应用。上线结果以实际验收记录为准。
 - 2026-10-26 已通过标准 release.py 完成本地真实切换和发布后验证；远端标准流程仍须分别验收，不以本地成功代替远端证据。
 - `inspect` 不修改业务数据；`verify` 的 HTTPS OAuth 检查会创建正常的短期登录 state，但不登录、不操作业务。本地 HTTP 检查不替代真实 HTTPS 登录验收。
 - Docker 管道／CLI 身份受沙箱隔离时，按项目规则使用同用户非受限进程复核；不能悄悄改部署目标或改认证配置。

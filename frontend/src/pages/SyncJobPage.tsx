@@ -117,7 +117,7 @@ export function SyncJobPage() {
             } },
             { key: 'records', title: '变更记录', render: (_, row) => row.record_ids?.length
               ? <Space size={8} wrap>{row.record_ids.map(recordId => <Link key={recordId}
-                to={'/logs' + query({ object_type: row.object_type, record_id: recordId })}>#{recordId}</Link>)}</Space> : '—' },
+                to={'/logs' + query({ object_type: row.object_type, record_id: recordId })}>#{recordId}</Link>)}</Space> : '-' },
             { key: 'time', title: '执行时间', width: 180, render: (_, row) =>
               <span className="sync-caption">{row.finished_at ? formatTableTime(row.finished_at) : '—'}</span> },
             { key: 'raw', title: '操作', fixed: 'right', width: 96, render: (_, row) => row.changes?.length

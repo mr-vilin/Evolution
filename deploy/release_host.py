@@ -136,6 +136,54 @@ class Host:
             current_source.unlink()
         write_json(archive / 'rollback-verified.json', evidence)
 
+    def bootstrap(self, manifest):
+        '''首次启动已迁移的独立生产库。'''
+        if self.target.get('environment') != 'production' or manifest['dirty'] or not manifest.get('release_tag'):
+            raise RuntimeError('PRODUCTION_REQUIRES_RELEASE')
+        with self.lock():
+            if self.override.exists() or (self.root / '.cache' / 'deployment-source.json').exists():
+                raise RuntimeError('BOOTSTRAP_REQUIRES_NEW_INSTALLATION')
+            for service in self.target['services']:
+                if run(self.dc() + ['ps', '-a', '-q', service], cwd=self.root).strip():
+                    raise RuntimeError('BOOTSTRAP_REQUIRES_NEW_INSTALLATION')
+            image_id = run(['docker', 'image', 'inspect', manifest['image'], '--format', '{{.Id}}']).strip()
+            if image_id not in (manifest['image_id'], manifest.get('image_config_id')):
+                raise RuntimeError('IMAGE_ID_MISMATCH')
+            archive = self.archive_root / manifest['release_id']
+            archive.mkdir(parents=True, exist_ok=False)
+            candidate = archive / 'candidate.json'
+            write_json(candidate, self.image_config({name: image_id for name in ('app', 'mcp', 'migrate')}))
+            run(self.dc(candidate) + ['config', '--quiet'], cwd=self.root)
+            source = Path(__file__).with_name('release_probe.py').read_text(encoding='utf-8')
+            before = json.loads(run(self.dc(candidate) + ['run', '--rm', '--no-deps', '-T', 'app', 'python', '-'],
+                                    cwd=self.root, data=source + '\nprint(json.dumps(snapshot()))'))
+            require_idle(before)
+            require_schema(before, manifest['schema'])
+            if before['state']['initialization_status'] != 'pending' or any(
+                    count for name, count in before['counts'].items() if name != 'admin_allowlist'):
+                raise RuntimeError('BOOTSTRAP_REQUIRES_EMPTY_BUSINESS_DATA')
+            write_json(archive / 'manifest.json', manifest)
+            write_json(archive / 'target.json', self.target)
+            write_json(archive / 'before.json', before)
+            write_json(self.override, json.loads(candidate.read_text(encoding='utf-8')))
+            try:
+                self.up()
+                after = self.probe('snapshot()')
+                require_schema(after, manifest['schema'])
+                evidence = self.verify(image_id)
+                if evidence['build'] != manifest['build']:
+                    raise RuntimeError('ARTIFACT_BUILD_MISMATCH')
+                for key in ('state', 'counts', 'flow_phase'):
+                    if before[key] != after[key]:
+                        raise RuntimeError('UNEXPECTED_STATE_CHANGE: ' + key)
+                write_json(archive / 'after.json', after)
+                write_json(archive / 'verification.json', evidence)
+                write_json(self.root / '.cache' / 'deployment-source.json', manifest)
+                return {'status': 'deployed', 'archive': str(archive), 'build': after['build'], 'assets': len(evidence['assets'])}
+            except Exception:
+                run(self.dc() + ['stop', *self.target['services']], cwd=self.root)
+                raise RuntimeError('BOOTSTRAP_FAILED_STOPPED: 保留新库及证据，检查后再继续') from None
+
     def apply(self, manifest):
         with self.lock():
             return self._apply(manifest)
@@ -215,7 +263,7 @@ class Host:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['inspect', 'verify', 'apply', 'rollback'])
+    parser.add_argument('action', choices=['inspect', 'verify', 'apply', 'bootstrap', 'rollback'])
     parser.add_argument('target')
     parser.add_argument('--manifest')
     parser.add_argument('--release-id')
@@ -227,6 +275,8 @@ def main():
     elif args.action == 'verify':
         result = host.verify()
         result['assets'] = len(result['assets'])
+    elif args.action == 'bootstrap':
+        result = host.bootstrap(json.loads(Path(args.manifest).read_text(encoding='utf-8')))
     elif args.action == 'apply':
         result = host.apply(json.loads(Path(args.manifest).read_text(encoding='utf-8')))
     else:
