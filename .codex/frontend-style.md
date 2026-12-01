@@ -8,8 +8,8 @@
 
 | 角色 | 技术键 | 色值 |
 | --- | --- | --- |
-| 主题色 | `primary` | `#38B8D2` |
-| 辅助色 | `auxiliary` | `#6FA9F1` |
+| 主题色 | `primary` | `#7826E4` |
+| 辅助色 | `auxiliary` | `#2FA7EC` |
 | 点睛色 | `accent` | `#FA8C16` |
 | 背景色 | `canvas` | `#F5F5F5` |
 | 内容表面色 | `surface` | `#FFFFFF` |
@@ -22,8 +22,8 @@
 {
   "schemaVersion": 2,
   "colors": {
-    "primary": "#38B8D2",
-    "auxiliary": "#6FA9F1",
+    "primary": "#7826E4",
+    "auxiliary": "#2FA7EC",
     "accent": "#FA8C16",
     "canvas": "#F5F5F5",
     "surface": "#FFFFFF",
