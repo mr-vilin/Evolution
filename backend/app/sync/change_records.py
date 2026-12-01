@@ -91,7 +91,7 @@ def _department_change(logs, snapshots, departments, fields):
     return {'field': 'departments', 'label': '部门', 'before': before, 'after': after}
 
 
-def _record(logs, object_type, jobs, names, departments, executors, snapshots):
+def _business_fields(logs):
     fields = {}
     created = False
     for log in logs:
@@ -108,10 +108,30 @@ def _record(logs, object_type, jobs, names, departments, executors, snapshots):
             if field not in TECHNICAL_FIELDS and before.get(field) != after.get(field):
                 _merge_value(fields, field, before.get(field), after.get(field))
 
+    return created, {key: pair for key, pair in fields.items() if pair[0] != pair[1]}
+
+
+def publication_batches(logs):
+    batches = defaultdict(list)
+    for log in logs:
+        publication = log.publication_id or ((log.job_id, log.committed_at) if log.job_id else log.id)
+        batches[(publication, log.object_id)].append(log)
+    return batches
+
+
+def visible_record_ids(logs):
+    ids = []
+    for batch in publication_batches(log for log in logs if log.source == 'feishu').values():
+        created, fields = _business_fields(batch)
+        if created or fields:
+            ids.append(batch[-1].id)
+    return ids
+
+
+def _record(logs, object_type, jobs, names, departments, executors, snapshots):
+    created, fields = _business_fields(logs)
     differences = []
     for field, (before, after) in sorted(fields.items()):
-        if before == after:
-            continue
         item = {'field': field, 'before': before, 'after': after}
         if field.startswith('membership:'):
             department_id = field.split(':', 1)[1]
@@ -173,11 +193,15 @@ def _attach_department_leaders(db, records):
                 change[side + '_person'] = person
 
 
-def organization_changes(db, *, object_type, object_id=None, event_id=None, keyword=None, source=None,
+def organization_changes(db, *, object_type, object_id=None, event_id=None, record_id=None, keyword=None, source=None,
                          action=None, actor=None, committed_after=None, committed_before=None,
                          view='all', page=1, page_size=20):
     kinds = ('employee', 'membership') if object_type == 'employee' else ('department',)
     stmt = select(ChangeLog).where(ChangeLog.source == 'feishu', ChangeLog.object_type.in_(kinds))
+    if record_id is not None:
+        # 先限定对象，再合并同次提交中的原始日志，避免截断一条记录的字段差异。
+        target_object = select(ChangeLog.object_id).where(ChangeLog.id == record_id).scalar_subquery()
+        stmt = stmt.where(ChangeLog.object_id == target_object)
     if object_id:
         stmt = stmt.where(ChangeLog.object_id == object_id)
     if event_id:
@@ -187,11 +211,7 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, keyw
     if committed_before:
         stmt = stmt.where(ChangeLog.committed_at <= committed_before)
 
-    batches = defaultdict(list)
-    for log in db.scalars(stmt.order_by(ChangeLog.committed_at, ChangeLog.id)):
-        # 存量任务日志可按提交时间和任务关联；缺少事件标识时保留独立历史记录。
-        publication = log.publication_id or ((log.job_id, log.committed_at) if log.job_id else log.id)
-        batches[(publication, log.object_id)].append(log)
+    batches = publication_batches(db.scalars(stmt.order_by(ChangeLog.committed_at, ChangeLog.id)))
 
     model = Employee if object_type == 'employee' else Department
     object_ids = {key[1] for key in batches}
@@ -205,6 +225,8 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, keyw
 
     rows = []
     for logs in batches.values():
+        if record_id is not None and logs[-1].id != record_id:
+            continue
         record = _record(logs, object_type, jobs, names, departments, executors, snapshots)
         if not record:
             continue

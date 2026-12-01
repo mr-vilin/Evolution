@@ -1,4 +1,4 @@
-import { Progress, Space, Tag, Tooltip, theme } from 'antd';
+import { Progress, Tag, Tooltip, theme } from 'antd';
 import { CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, MinusCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import type { SyncJob } from '../domain';
 
@@ -40,10 +40,7 @@ export function SyncProgress({ job, compact = false }: { job: SyncJob; compact?:
   const known = typeof total === 'number';
   const percent = known ? (total > 0 ? Math.min(100, Math.max(0, Math.floor(processed / total * 100))) : (published ? 100 : 0)) : undefined;
   const complete = percent === 100 && job.status !== 'failed';
-  const counts = <Space orientation="vertical" size={0}>
-    <span>{published ? '已处理 ' : '已采集 '}{processed}{known ? ' / ' + total : '，总量发现中'}</span>
-    <span>{published ? '成功 ' : '已入库 '}{job.success_count ?? 0} · {published ? '失败 ' : '待核验 '}{job.failure_count ?? 0}</span>
-  </Space>;
+  const counts = `成功 ${job.success_count ?? 0} / 失败 ${job.failure_count ?? 0} / 已处理 ${processed}`;
   const completedWithErrors = complete && Boolean(job.failure_count);
   const indicator = percent === undefined ? <span>-</span> :
     <Progress size="small" percent={percent}

@@ -246,3 +246,10 @@ it('部门负责人使用人员头像和姓名，无法解析时显示原始 ID'
   expect(screen.getByText('unresolved-leader')).toBeTruthy();
   expect(screen.queryByText('leader')).toBeNull();
 });
+
+it('记录链接回填 ID 并精确查询对应对象类型', async () => {
+  const urls = setup('/logs?object_type=department&record_id=2');
+  expect(await screen.findByText('运营部')).toBeTruthy();
+  expect(screen.getByDisplayValue('#2')).toBeTruthy();
+  expect(urls.some(url => url.includes('object_type=department') && url.includes('record_id=2'))).toBe(true);
+});

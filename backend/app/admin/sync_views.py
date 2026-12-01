@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import func, literal, select, union
 
 from app.persistence.models import ChangeLog, Department, Employee, LoginIdentity, PendingFact, SyncJob, SyncJobDetail, SystemSetting
+from app.sync.change_records import visible_record_ids
 from app.web import utc_datetime
 
 
@@ -120,12 +121,26 @@ def job_details(db, job_id):
     job = db.get(SyncJob, job_id)
     details = list(db.scalars(select(SyncJobDetail).where(SyncJobDetail.job_id == job_id, SyncJobDetail.attempt == job.attempt).order_by(SyncJobDetail.id)))
     changes = defaultdict(list)
+    source_logs = defaultdict(list)
     for log in db.scalars(select(ChangeLog).where(ChangeLog.job_id == job_id,
-                            ChangeLog.object_type.in_(['employee', 'department', 'membership'])).order_by(ChangeLog.id)):
+                            ChangeLog.object_type.in_(['employee', 'department', 'membership'])).order_by(ChangeLog.committed_at, ChangeLog.id)):
         key = ('employee' if log.object_type == 'membership' else log.object_type, log.object_id)
+        source_logs[key].append(log)
         changes[key].append({'id': log.id, 'object_type': log.object_type,
                              'action': 'create' if log.before_data is None else 'delete' if log.after_data is None else 'update',
                              'before': log.before_data, 'after': log.after_data, 'committed_at': utc_datetime(log.committed_at)})
+    def record_fields(kind, identifier, status):
+        logs = source_logs[(kind, identifier)]
+        record_ids = visible_record_ids(logs)
+        own = [log for log in logs if log.object_type == kind and log.source == 'feishu']
+        change_type = None
+        if record_ids:
+            change_type = ('create' if any(log.before_data is None for log in own) else
+                           'delete' if any(log.after_data is None for log in own) else 'update')
+        elif status == 'succeeded':
+            change_type = 'unchanged'
+        return {'record_ids': record_ids, 'change_type': change_type}
+
     result = []
     for detail in details:
         logs = changes.pop((detail.object_type, detail.object_id), [])
@@ -139,12 +154,19 @@ def job_details(db, job_id):
                        'error_code': detail.error_code, 'error_message': detail.error_message,
                        'attempt': detail.attempt, 'started_at': utc_datetime(detail.started_at),
                        'finished_at': utc_datetime(detail.finished_at), 'change_log_id': detail.change_log_id,
-                       'changes': logs})
+                       'changes': logs, **record_fields(detail.object_type, detail.object_id, detail.status)})
     # 覆盖降级、关系失效等也可能仅产生日志，不丢弃这些与任务关联的变更。
     for (kind, identifier), logs in changes.items():
         result.append({'id': f'log-{logs[0]["id"]}', 'object_type': kind, 'object_id': identifier,
                        'object_name': next((log['after'].get('name') for log in logs if isinstance(log['after'], dict) and log['after'].get('name')), None),
-                       'status': 'succeeded', 'action': 'update', 'changes': logs})
+                       'status': 'succeeded', 'action': 'update', 'changes': logs,
+                       **record_fields(kind, identifier, 'succeeded')})
+    employee_ids = {row['object_id'] for row in result if row['object_type'] == 'employee'}
+    if employee_ids:
+        avatars = dict(db.execute(select(Employee.id, Employee.avatar_url).where(Employee.id.in_(employee_ids))).all())
+        for row in result:
+            if row['object_type'] == 'employee':
+                row['avatar_url'] = avatars.get(row['object_id'])
     return result
 
 

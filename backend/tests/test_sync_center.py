@@ -112,18 +112,47 @@ def test_query_filters_before_limit_and_includes_live_progress_and_executor(sess
     assert row['processed_count'] == 0  # 上一轮进度不能冒充本次尝试。
 
 
+def test_job_execution_time_sorting_precedes_pagination_and_keeps_nulls_last(sessions):
+    from app.admin.router import list_sync_jobs
+
+    now = datetime.now()
+    later = now + timedelta(seconds=1)
+    with sessions.begin() as db:
+        for job_id, status, start, finish in [('a', 'succeeded', later, later), ('b', 'running', now, None), ('c', 'queued', None, None)]:
+            db.add(SyncJob(id=job_id, type='full', status=status, root_department_id=job_id,
+                           requested_by='system', started_at=start, finished_at=finish))
+
+    def job_ids(field, direction, page):
+        result = list_sync_jobs(runtime=SimpleNamespace(sessions=sessions), limit=2, page=page, sort_by=field, sort=direction)
+        return [row['job_id'] for row in result['data']]
+
+    assert job_ids('started_at', 'asc', 1) == ['b', 'a']
+    assert job_ids('started_at', 'desc', 1) == ['a', 'b']
+    assert job_ids('started_at', 'desc', 2) == ['c']
+    assert job_ids('finished_at', 'asc', 1) == ['a', 'b']
+    assert job_ids('finished_at', 'desc', 1) == ['a', 'c']
+
+
 def test_details_distinguish_membership_only_update_from_noop_and_link_all_changes(sessions):
     from app.admin.sync_views import job_details
     now = datetime.now()
     with sessions.begin() as db:
         db.add(SyncJob(id='j', type='full', requested_by='test', status='succeeded', create_time=now, update_time=now))
         db.flush()
+        db.add(Employee(id='new', feishu_user_id='new', name='新成员', avatar_url='/employee.png'))
         for identifier in ('new', 'relation', 'same'):
             db.add(SyncJobDetail(job_id='j', object_type='employee', object_id=identifier, status='succeeded'))
         db.add(ChangeLog(job_id='j', object_type='employee', object_id='new', source='feishu', before_data=None, after_data={'name': '新成员'}, committed_at=now))
         db.add(ChangeLog(job_id='j', object_type='membership', object_id='relation', source='feishu', before_data={'relations': []}, after_data={'relations': [['d', True, True]]}, committed_at=now))
     with sessions() as db:
         rows = {row['object_id']: row for row in job_details(db, 'j')}
+    assert rows['new']['avatar_url'] == '/employee.png'
+    assert rows['same']['avatar_url'] is None
+    assert rows['new']['change_type'] == 'create'
+    assert rows['relation']['record_ids'] == [rows['relation']['changes'][0]['id']]
+    assert rows['relation']['change_type'] == 'update'
+    assert rows['same']['record_ids'] == []
+    assert rows['same']['change_type'] == 'unchanged'
     assert rows['new']['action'] == 'create'
     assert rows['relation']['action'] == 'update'
     assert rows['relation']['changes'][0]['object_type'] == 'membership'

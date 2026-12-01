@@ -46,6 +46,15 @@ def test_organization_changes_aggregates_membership_and_excludes_other_audits(sq
         assert all_rows['data'][0]['event_id'] == 'e1'
         assert all_rows['data'][1]['action'] == 'deactivate'
         assert {item['field'] for item in all_rows['data'][1]['changes']} == {'status', 'membership:d1'}
+        merged = all_rows['data'][1]
+        exact = organization_changes(db, object_type='employee', record_id=merged['id'])
+        assert exact['meta']['total'] == 1
+        found, = exact['data']
+        assert found['id'] == merged['id']
+        assert found['changes'] == merged['changes']
+        assert found['raw_records'] == merged['raw_records']
+        assert len(merged['raw_records']) == 2
+        assert organization_changes(db, object_type='employee', record_id=merged['raw_records'][0]['id'])['data'] == []
         groups = organization_changes(db, object_type='employee', view='grouped')
         assert [row['object_id'] for row in groups['data']] == ['u2', 'u1']
         assert groups['data'][1]['total'] == 8

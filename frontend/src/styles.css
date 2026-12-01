@@ -125,6 +125,7 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .sync-pending .anticon { color: var(--app-muted); }
 .sync-list-page.page-heading, .logs-list-page.page-heading { margin-bottom: 0; }
 .sync-list-page .ant-pro-page-container-children-container,
+.sync-job-detail .ant-pro-page-container-children-container,
 .logs-list-page .ant-pro-page-container-children-container { padding-bottom: 0; }
 .ant-pro-layout .ant-pro-layout-content:has(.sync-list-page, .logs-list-page) { padding-bottom: 24px; min-width: 0; }
 .event-object-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -133,9 +134,19 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .event-object-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sync-list-section { min-width: 0; }
 .sync-progress-cell { min-width: 0; width: 100%; }
-.sync-progress-detail { width: min(320px, 100%); }
+.feishu-event-detail .ant-page-header .ant-page-header-heading-left { align-items: flex-end; }
+.sync-progress-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.sync-progress-detail > .ant-progress { flex: 1 1 96px; min-width: 48px; max-width: 160px; }
+.sync-progress-detail > .sync-caption { flex: 0 1 auto; }
 
-.logs-list-page tr.ant-table-expanded-row > td.ant-table-cell {
+.logs-list-page tr.ant-table-expanded-row > td.ant-table-cell,
+.sync-results tr.ant-table-expanded-row > td.ant-table-cell {
   background: var(--color-primary-bg);
 }
 .change-detail-table .ant-table-cell { overflow-wrap: anywhere; }

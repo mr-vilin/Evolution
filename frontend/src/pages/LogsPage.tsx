@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from '@umijs/max';
-import { Avatar, Button, DatePicker, Input, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
+import { Button, DatePicker, Input, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
 import type { TableProps } from 'antd';
-import { DownOutlined, EyeOutlined, FileTextOutlined, ReloadOutlined, UpOutlined, UserOutlined } from '@ant-design/icons';
+import { DownOutlined, EyeOutlined, FileTextOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import { query } from '../services/http';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
 import { AdaptiveTableCard } from '../components/AdaptiveTableCard';
 import { EmployeeIdentity } from '../components/EmployeeIdentity';
-import { RawChangeDiff, type RawRecord } from '../components/RawChangeDiff';
+import { ChangeDetails, type OrganizationChange } from '../components/ChangeDetails';
+import { RawChangeDiff } from '../components/RawChangeDiff';
 import { CopyValue } from '../components/CopyValue';
 import { TableActionButton } from '../components/TableActionButton';
 import { useResource } from '../services/useResource';
@@ -18,101 +19,20 @@ import { eventDetailPath, FeishuEventConnectionStatus } from '../components/Feis
 
 type ObjectType = 'employee' | 'department';
 type View = 'all' | 'grouped';
-interface DepartmentItem { id: string; name: string; primary: boolean }
-interface PersonSummary { name: string; avatar_url?: string | null }
-interface Difference {
-  field: string; label?: string; before: unknown; after: unknown;
-  before_person?: PersonSummary; after_person?: PersonSummary;
-}
-interface OrganizationChange {
-  id: number;
-  object_id: string;
-  object_name: string;
-  source?: string;
-  action: string;
-  actor: string;
-  actor_avatar_url?: string;
-  actor_is_user?: boolean;
-  job_id?: string;
-  event_id?: string;
-  committed_at: string;
-  changes: Difference[];
-  department_change?: Difference | null;
-  raw_records?: RawRecord[];
-}
 interface ChangeGroup { object_id: string; object_name: string; total: number; records: OrganizationChange[] }
 interface Filters { keyword?: string; source?: string; action?: string; committed_after?: string; committed_before?: string }
 const sources: Record<string, string> = { ...syncTypes, event: '飞书订阅事件' };
 const actions: Record<string, string> = { create: '新增', update: '修改', deactivate: '停用', reactivate: '恢复' };
 const actionColors: Record<string, string> = { create: 'success', update: 'processing', deactivate: 'error', reactivate: 'success' };
-const fieldNames: Record<string, string> = {
-  name: '名称', parent_id: '上级部门', leader_user_id: '负责人', status: '状态',
-  primary_department_id: '主部门', departments: '部门', job_title: '职位', employee_no: '员工编号',
-  email: '电子邮箱', mobile: '手机号', avatar_url: '头像', join_time: '入职时间',
-  employee_type_name: '员工类型',
-  permission_role_name: '权限角色', store_attribute_id: '门店属性 ID', store_attribute_name: '门店属性',
-  is_frozen: '账号冻结', is_resigned: '离职状态', is_activated: '账号激活', is_exited: '退出企业',
-  is_unjoin: '未加入', feishu_user_id: '飞书用户 ID', feishu_department_id: '飞书部门 ID',
-  open_id: '飞书开放 ID', is_root: '组织根节点',
-};
 const options = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
 
-function displayValue(field: string, value: unknown): string {
-  if (value === null || value === undefined || value === '') return '-';
-  if (field === 'status') return value === 'active' ? '有效' : value === 'inactive' ? '失效' : String(value);
-  if (typeof value === 'boolean') return value ? '是' : '否';
-  if (Array.isArray(value)) return value.map(item => displayValue(field, item)).join('、');
-  return typeof value === 'object' ? JSON.stringify(value) : String(value);
-}
-
-function departmentValue(value: unknown, accent: boolean) {
-  const departments = (value ?? []) as DepartmentItem[];
-  if (!departments.length) return <span style={accent ? { color: 'var(--app-accent)' } : undefined}>-</span>;
-  return <Space size={[8, 4]} separator={<span aria-hidden="true">/</span>} wrap>{departments.map(department => <Space key={department.id} size={4}>
-    <span style={accent ? { color: 'var(--app-accent)' } : undefined}>{department.name}</span>
-    {department.primary && <Tag variant="filled" style={accent ? { color: 'var(--app-primary)' } : undefined}>主部门</Tag>}
-  </Space>)}</Space>;
-}
-
-function ChangeDetails({ record }: { record: OrganizationChange }) {
-  const rows = [...record.changes.filter(change => !change.field.startsWith('membership:') && change.field !== 'primary_department_id'),
-    ...(record.department_change ? [record.department_change] : [])];
-  const hiddenFields = new Set(['permission_role_id', 'employee_type_id', 'is_virtual_root']);
-  const changes = rows.filter(change => !hiddenFields.has(change.field)
-    && JSON.stringify(change.before) !== JSON.stringify(change.after));
-  function value(difference: Difference, side: 'before' | 'after') {
-    const current = difference[side];
-    if (difference.field === 'departments') return departmentValue(current, side === 'after');
-    if (difference.field === 'avatar_url' && typeof current === 'string' && current.trim()) {
-      return <Avatar size={24} src={current} icon={<UserOutlined />} alt={side === 'before' ? '变更前头像' : '变更后头像'} />;
-    }
-    const person = side === 'before' ? difference.before_person : difference.after_person;
-    if (difference.field === 'leader_user_id' && person) {
-      return <span style={side === 'after' ? { color: 'var(--app-accent)' } : undefined}>
-        <EmployeeIdentity name={person.name} avatar={person.avatar_url} />
-      </span>;
-    }
-    return <span style={side === 'after' ? { color: 'var(--app-accent)' } : undefined}>
-      {displayValue(difference.field, current)}
-    </span>;
-  }
-  const fieldWidth = 180;
-  const valueWidth = 220;
-  return <Table<Difference> className="change-detail-table" size="small" rowKey="field" pagination={false}
-    dataSource={changes} tableLayout="fixed" scroll={{ x: fieldWidth + valueWidth * 2 }}
-    columns={[
-      { title: '变更字段', width: fieldWidth, render: (_, difference) => difference.label ?? fieldNames[difference.field] ?? difference.field },
-      { title: '变更前', width: valueWidth, render: (_, difference) => value(difference, 'before') },
-      { title: '变更后', width: valueWidth, render: (_, difference) => value(difference, 'after') },
-    ]} />;
-}
-
-function LogsView({ objectType, objectId, eventId, initialView }: { objectType?: ObjectType; objectId?: string; eventId?: string; initialView: View }) {
+function LogsView({ objectType, objectId, eventId, recordId, initialView }: { objectType?: ObjectType; objectId?: string; eventId?: string; recordId?: string; initialView: View }) {
   const navigate = useNavigate();
   const [type, setType] = useState<ObjectType>(objectType ?? 'employee');
   const [view, setView] = useState<View>(initialView);
   const [filters, setFilters] = useState<Filters>({});
-  const [keyword, setKeyword] = useState('');
+  const [keyword, setKeyword] = useState(recordId ? '#' + recordId : '');
+  const exactId = /^#([1-9]\d*)$/.exec(keyword.trim())?.[1];
   const [time, setTime] = useState<[Dayjs, Dayjs] | null>(null);
   const [page, setPage] = useState(1);
   const [rawSelected, setRawSelected] = useState<OrganizationChange | null>(null);
@@ -121,7 +41,8 @@ function LogsView({ objectType, objectId, eventId, initialView }: { objectType?:
   const currentView = objectId ? 'all' : view;
   const resource = useResource<(OrganizationChange | ChangeGroup)[]>('/admin/api/organization-changes' + query({
     object_type: type, object_id: objectId, event_id: eventId, view: currentView, page, page_size: 20, ...filters,
-    keyword: objectId ? undefined : filters.keyword,
+    record_id: objectId ? undefined : exactId,
+    keyword: objectId || exactId ? undefined : filters.keyword,
     source: currentView === 'grouped' ? undefined : filters.source,
     action: currentView === 'grouped' ? undefined : filters.action,
   }), true);
@@ -218,7 +139,7 @@ function LogsView({ objectType, objectId, eventId, initialView }: { objectType?:
       <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新记录" onClick={resource.reload} /></Tooltip>
     </Space>
     <Space size={8} wrap>
-      {!objectId && <Input.Search allowClear placeholder="搜索名称或对象 ID" value={keyword}
+      {!objectId && <Input.Search allowClear placeholder="搜索名称、对象 ID 或 #记录ID" value={keyword}
         onChange={event => { setKeyword(event.target.value); changeFilters({ ...filters, keyword: event.target.value.trim() }); }} style={{ maxWidth: 240 }} />}
     </Space>
   </div>;
@@ -268,6 +189,7 @@ export function LogsPage() {
   const objectId = params.get('object_id') ?? undefined;
   const objectType = params.get('object_type') === 'department' ? 'department' : 'employee';
   const initialView = params.get('view') === 'grouped' ? 'grouped' : 'all';
-  return <LogsView key={objectType + ':' + (objectId ?? '') + ':' + initialView} objectType={objectType} objectId={objectId} initialView={initialView} />;
+  const recordId = params.get('record_id') || undefined;
+  return <LogsView recordId={recordId} key={(recordId ?? '') + ':' + objectType + ':' + (objectId ?? '') + ':' + initialView} objectType={objectType} objectId={objectId} initialView={initialView} />;
 }
 export default LogsPage;
