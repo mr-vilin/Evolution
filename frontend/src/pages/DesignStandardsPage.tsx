@@ -50,19 +50,19 @@ function ColorCopy({ value, label, children, className = '', style }: { value: s
 }
 
 function RoleCard({ role, name, usage }: { role: ColorRole; name: string; usage: string }) {
-  const { editable, colors, savedColors, setColor, saveColor, resetColor } = useThemeColors();
+  const { colors, savedColors, setColor, saveColor, resetColor } = useThemeColors();
   const { message } = App.useApp();
   const changed = colors[role] !== savedColors[role];
   return <article className="swatch color-role-card" data-color-role={role}>
     <ColorCopy value={colors[role]} label={name} className="color-block" style={{ background: colors[role] }} />
     <h4 className="color-role-name">{name}</h4>
     <div className="color-details"><div className="role-editor"><code className="color-hex">{colors[role]}</code>
-      {editable && <ColorPicker value={colors[role]} disabledAlpha format="hex" onChange={color => setColor(role, color.toHexString())}>
+      <ColorPicker value={colors[role]} disabledAlpha format="hex" onChange={color => setColor(role, color.toHexString())}>
         <button type="button" className="role-icon role-picker" aria-label={`${name}取色`}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m14 5 5 5M4 16l10-10 4 4L8 20H4v-4Z" /><path d="m15 6 3-3a2.12 2.12 0 0 1 3 3l-3 3M3 21l1-1" /></svg>
         </button>
-      </ColorPicker>}
-      {editable && changed && <><button type="button" className="role-icon role-save" aria-label={`保存${name}`} onClick={() => { if (saveColor(role)) message.success('颜色已保存到当前浏览器'); }}><CheckOutlined /></button><button type="button" className="role-icon role-reset" aria-label={`重置${name}`} onClick={() => resetColor(role)}><UndoOutlined /></button></>}
+      </ColorPicker>
+      {changed && <><button type="button" className="role-icon role-save" aria-label={`保存${name}`} onClick={() => { if (saveColor(role)) message.success('颜色已保存到当前浏览器'); }}><CheckOutlined /></button><button type="button" className="role-icon role-reset" aria-label={`重置${name}`} onClick={() => resetColor(role)}><UndoOutlined /></button></>}
     </div><p className="color-usage">{usage}</p></div>
   </article>;
 }
@@ -167,7 +167,7 @@ function DoOrNotDoGuide() {
 }
 
 export default function DesignStandardsPage() {
-  const { editable, reset, storageError } = useThemeColors();
+  const { reset, storageError } = useThemeColors();
   const { token } = theme.useToken();
   const supplements = [token.colorPrimaryHover, token.colorPrimaryActive, token.colorPrimaryBg, token.colorFillAlter, token.colorTextDisabled, token.colorBorder];
   return <ConfigProvider avatar={{ style: { fontSize: 14 } }} theme={{ components: {
@@ -180,7 +180,7 @@ export default function DesignStandardsPage() {
     <div className="overview" aria-label="准则概览">{[[String(Object.values(colorReference).flat().length), '色彩'], [String(typographyStyles.length), '字体层级'], [String(entries(data.rounded).length), '圆角'], [String(spacingScaleCount), '间距'], [String(componentStyleCount), '组件样式'], [String(shadowStyleCount), '阴影'], [String(motionStyleCount), '动画']].map(([count, label]) => <div className="metric" key={label}><strong>{count.padStart(2, '0')}</strong><span>{label}</span></div>)}</div>
     <DesignSectionNav sections={sections} />
     <Section id="colors" index="01" title="色彩体系" caption="色彩职责 / 语义色 / 扩展色"><div className="panel">
-      <div className="palette-group"><div className="palette-title"><h3>色彩职责</h3>{editable && <Button onClick={reset}>恢复默认颜色</Button>}</div><p className="palette-description">主色负责主要操作，辅助色支持内容，点睛色少量强调；灰白色承担空间与阅读层级。双击色块可复制色值。</p><p className="theme-status" role="status">{editable ? (storageError || '取色后即时预览；点击勾选才保存，重置恢复已保存的颜色。仅保存在当前浏览器，确认后同步到同源标签页。') : '正式发行版本统一使用项目确认的八色配置。'}</p>
+      <div className="palette-group"><div className="palette-title"><h3>色彩职责</h3><Button onClick={reset}>恢复默认颜色</Button></div><p className="palette-description">主色负责主要操作，辅助色支持内容，点睛色少量强调；灰白色承担空间与阅读层级。双击色块可复制色值。</p><p className="theme-status" role="status">{storageError || '取色后即时预览；点击勾选才保存，重置恢复已保存的颜色。仅保存在当前浏览器，确认后同步到同源标签页。'}</p>
         <p id="note-8" className="palette-description">主题入口为 ConfigProvider.theme，主色与状态色通过 theme.token 的颜色种子配置，悬停、按下与浅背景由算法派生。优先调整最小必要的种子，保持颜色职责与状态含义一致。</p>
         <div className="swatches color-role-grid">{colorReference.roles.map(item => <RoleCard key={item.key} role={item.key as ColorRole} name={item.name} usage={item.usage} />)}</div>
         <div className="palette-supplement"><h4>交互与界面补充</h4><div className="swatches color-supplement-grid">{colorReference.supplements.map((item, i) => <article key={item.key} className="swatch color-role-card"><ColorCopy value={supplements[i].toUpperCase()} label={item.name} className="color-block" style={{ background: supplements[i] }} /><h4 className="color-role-name">{item.name}</h4><div className="color-details"><code className="color-hex">{supplements[i].toUpperCase()}</code><p className="color-usage">{item.usage}</p></div></article>)}</div></div>
