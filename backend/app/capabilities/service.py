@@ -19,6 +19,7 @@ from .receipts import _sanitize
 from app.persistence.models import (ChangeLog, DatasetState, Department, OperationReceipt,
                                     StoreProfile, SyncJob, SyncJobDetail)
 from app.stores.domain import InvalidStoreChanges, UNSET
+from app.directory.mobile_visibility import protect_employee_history
 from app.web import utc_datetime
 
 
@@ -391,6 +392,7 @@ class OrganizationCapabilities:
             data = [{"id":r.id, "object_type":r.object_type, "object_id":r.object_id, "source":r.source, "actor":r.actor, "job_id":r.job_id,
                      "action":"create" if r.before_data is None else "delete" if r.after_data is None else "update",
                      "before":_sanitize(r.before_data), "after":_sanitize(r.after_data), "committed_at":utc_datetime(r.committed_at)} for r in page]
+            data = protect_employee_history(db, data)
             next_id = str(page[-1].id) if len(rows) > limit else None
             cursor = self.reads._next_cursor(state, "change_logs", cursor_filters, next_id)
             return self._read_result(db, data, self.reads._meta(state, cursor))

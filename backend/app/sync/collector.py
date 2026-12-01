@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import logging
 import re
+from enum import Enum
 from datetime import datetime,timezone
 from urllib.parse import urlsplit
 
@@ -17,6 +18,7 @@ class Candidate:
     initialization_proof: dict | None = None
     pending_reasons: dict = field(default_factory=dict)
     detail_keys: dict | None = None
+    unavailable_mobiles: dict[str, str] = field(default_factory=dict)
 
 
 def _custom_value(raw, field_id, allow_text=False):
@@ -74,7 +76,34 @@ def _employee_type(raw, mappings, known_options):
     return identifier, name if identifier else None, bool(identifier and known_options is not None and identifier not in known_options)
 
 
-def optional_user_facts(raw):
+class MobileState(Enum):
+    READABLE = ('readable', '可读', None)
+    HIDDEN = ('unreadable', '不可见', None)
+    OMITTED = ('not_collected', '未返回', None)
+    EMPTY = ('readable', '手机号为空', 'MOBILE_EMPTY')
+    INVALID = ('unreadable', '手机号格式异常', 'MOBILE_INVALID')
+
+    def __init__(self, readability, message, issue):
+        self.readability = readability
+        self.message = message
+        self.issue = issue
+
+    @classmethod
+    def from_detail(cls, raw):
+        if raw.get('mobile_visible') is False:
+            return cls.HIDDEN
+        if 'mobile' not in raw:
+            return cls.OMITTED
+        value = raw['mobile']
+        if value is None or isinstance(value, str) and not value.strip():
+            return cls.EMPTY
+        if (isinstance(value, str) and len(value) <= 128 and re.fullmatch(r'\+?[\d ()-]+', value.strip())
+                and any(char.isdigit() for char in value)):
+            return cls.READABLE
+        return cls.INVALID
+
+
+def optional_user_facts(raw, mobile_state=None):
     """保留原始字段的缺省、可读空值和不可读，不从 SDK 类型推定权限。"""
     status = raw.get('status') if isinstance(raw.get('status'), dict) else {}
     facts, readability = {}, {}
@@ -82,14 +111,9 @@ def optional_user_facts(raw):
         value = status.get(key)
         facts[key] = value if type(value) is bool else None
         readability[key] = 'not_collected' if key not in status else 'readable' if type(value) is bool else 'unreadable'
-    mobile = raw.get('mobile')
-    if 'mobile' not in raw:
-        readability['mobile'] = 'not_collected'
-    elif raw.get('mobile_visible') is False or (mobile is not None and (not isinstance(mobile, str) or len(mobile) > 128)):
-        readability['mobile'] = 'unreadable'
-    else:
-        readability['mobile'] = 'readable'
-    facts['mobile'] = mobile.strip() if isinstance(mobile, str) and readability['mobile'] == 'readable' else None
+    mobile_state = mobile_state or MobileState.from_detail(raw)
+    readability['mobile'] = mobile_state.readability
+    facts['mobile'] = raw['mobile'].strip() if mobile_state is MobileState.READABLE else None
     email = raw.get('email')
     if 'email' not in raw:
         readability['email'] = 'not_collected'
@@ -128,13 +152,6 @@ def department_relation_exempt(status):
             or status.get('is_unjoin') is True or status.get('is_activated') is False)
 
 
-def mobile_readable(raw):
-    mobile = raw.get('mobile')
-    return (isinstance(mobile, str) and bool(re.fullmatch(r'\+?[\d ()-]+', mobile.strip()))
-            and any(char.isdigit() for char in mobile)
-            and len(mobile) <= 128 and raw.get('mobile_visible') is not False)
-
-
 def normalize_user(raw, custom_mappings=None, employee_type_options=None):
     status=raw.get('status')
     if not isinstance(status,dict) or not any(type(status.get(key)) is bool for key in ('is_resigned','is_exited')):
@@ -171,12 +188,10 @@ def normalize_user(raw, custom_mappings=None, employee_type_options=None):
     if optional_field_issues:
         logging.getLogger(__name__).warning('organization.optional_fields_invalid fields=%s', ','.join(optional_field_issues))
     quality_issues = []
-    facts = optional_user_facts(raw)
-    if not mobile_readable(raw):
-        quality_issues.append('MOBILE_REQUIRED')
-        facts['mobile'] = None
-        if raw.get('mobile'):
-            facts['field_readability']['mobile'] = 'unreadable'
+    mobile_state = MobileState.from_detail(raw)
+    facts = optional_user_facts(raw, mobile_state)
+    if mobile_state.issue:
+        quality_issues.append(mobile_state.issue)
     if inconsistent:
         quality_issues.append('PRIMARY_DEPARTMENT_INVALID')
     quality = 'pending_verification' if quality_issues else 'complete'
@@ -272,6 +287,9 @@ class Collector:
         try:
             raw=self.api.detail('user',identifier)
             if raw.get('user_id')!=identifier: raise RuntimeError('FEISHU_ID_MISMATCH')
+            mobile = MobileState.from_detail(raw)
+            if mobile in (MobileState.HIDDEN, MobileState.OMITTED):
+                result.unavailable_mobiles[identifier] = mobile.readability
             if result.detail_keys is not None:
                 result.detail_keys[('employee', identifier)] = set(raw)
             result.employees[identifier] = normalize_user(raw, self.custom_mappings, self.employee_type_options)

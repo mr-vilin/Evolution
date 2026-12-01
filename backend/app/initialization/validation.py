@@ -1,7 +1,7 @@
 """初始化使用严格校验；缺失字段不能悄悄降为待核实事实。"""
 from contextlib import contextmanager
 
-from app.sync.collector import Collector, normalize_department, normalize_user, department_relation_exempt, mobile_readable
+from app.sync.collector import Collector, normalize_department, normalize_user, department_relation_exempt, MobileState
 
 
 class InitializationFailure(RuntimeError):
@@ -106,7 +106,7 @@ def field_requirements():
     users = [
         ('user_id', '必填', '人员标识须返回且非空。'),
         ('name', '必填', '姓名须返回且非空，最多 255 字符。'),
-        ('mobile', '必填', '手机号须返回且为可读的非空值。'),
+        ('mobile', '样本至少一人可读', '允许成员手机号不可见或未返回。可见且已返回的号码须非空、格式有效。'),
         ('employee_no', '非必填', '允许未填写、空值或省略，最多 128 字符。'),
         ('job_title', '非必填', '允许未填写、空值或省略，最多 255 字符。'),
         ('leader_user_id', '非必填', '允许未配置、空值或接口省略；填写时须为有效人员标识且不能形成上级环。'),
@@ -137,7 +137,7 @@ def field_check(results, identifier, key, kind='user'):
     item = {'key': f'{kind}:{identifier}:{key}', 'object_id': identifier, 'object_type': kind, 'field': key,
             'title': titles[key], 'status': 'passed', 'message': '校验通过'}
     try:
-        yield
+        yield item
     except InitializationFailure as exc:
         if results is None:
             raise
@@ -153,9 +153,11 @@ def validate_user(raw, mappings, definitions, field_results=None):
         required_text(raw, 'user_id', 'employee', identifier)
     with field_check(field_results, identifier, 'name'):
         required_text(raw, 'name', 'employee', identifier)
-    with field_check(field_results, identifier, 'mobile'):
-        if not mobile_readable(raw):
-            invalid('employee', identifier, 'mobile', '手机号缺失或不可读')
+    with field_check(field_results, identifier, 'mobile') as item:
+        mobile = MobileState.from_detail(raw)
+        item.update(readability=mobile.readability, message=mobile.message)
+        if mobile.issue:
+            invalid('employee', identifier, 'mobile', mobile.message)
     for key in ('employee_no', 'job_title'):
         with field_check(field_results, identifier, key):
             optional_text(raw, key, 'employee', identifier, allow_missing=True)

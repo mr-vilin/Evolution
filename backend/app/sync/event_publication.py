@@ -94,7 +94,7 @@ def preserve_detail_fields(db, event, candidate):
         if row and model is Employee:
             readability = dict(data.get('field_readability') or {})
             for field, value in readability.items():
-                if value != 'readable':
+                if field != 'mobile' and value != 'readable':
                     data[field] = getattr(row, field)
                     readability[field] = (row.field_readability or {}).get(field, value)
             data['field_readability'] = readability
@@ -160,6 +160,9 @@ def event_update(db, event, state, now):
             update.fields.update({key: status[key] for key in ('is_exited', 'is_resigned')
                                   if isinstance(status.get(key), bool)})
             known = {key: 'readable' for key in ('is_exited', 'is_resigned') if key in update.fields}
+            if after.get('mobile_visible') is False:
+                update.fields['mobile'] = None
+                known['mobile'] = 'unreadable'
             if known:
                 update.fields['field_readability'] = {**(row.field_readability or {}), **known}
         return update

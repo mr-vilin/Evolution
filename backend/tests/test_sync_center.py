@@ -212,7 +212,7 @@ def test_unique_object_total_and_required_mobile_with_lifecycle_exemptions(sessi
     mappings = {'permission_role': 'role', 'store_attribute': 'store'}
     valid = normalize_user({'user_id': 'valid', 'name': '离职', 'mobile': '+8613800000000',
                             'status': {'is_resigned': True}}, mappings)
-    invalid = normalize_user({'user_id': 'invalid', 'name': '未激活', 'status': {
+    invalid = normalize_user({'user_id': 'invalid', 'name': '未激活', 'mobile': '', 'status': {
         'is_resigned': False, 'is_activated': False}}, mappings)
     Publisher(sessions).publish(Candidate(employees={'valid': valid, 'invalid': invalid}), 'unique', 1)
     with sessions() as db:
@@ -223,7 +223,7 @@ def test_unique_object_total_and_required_mobile_with_lifecycle_exemptions(sessi
         assert db.get(Employee, 'invalid').sync_quality == 'pending_verification'
         assert sync_summary(db)['pending_object_count'] == 1
         assert sync_summary(db)['latest_job']['status'] == 'completed_with_errors'
-        assert pending_object_rows(db)[0]['reason_code'] == 'MOBILE_REQUIRED'
+        assert pending_object_rows(db)[0]['reason_code'] == 'MOBILE_EMPTY'
     corrected = normalize_user({'user_id': 'invalid', 'name': '未激活', 'mobile': '+8613800000000',
                                 'status': {'is_resigned': False, 'is_activated': False}}, mappings)
     Publisher(sessions).publish(Candidate(employees={'invalid': corrected}))

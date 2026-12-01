@@ -78,6 +78,34 @@ def ready(service):
     assert service.run_check(4, 'admin:ou')['phase'] == 'ready'
 
 
+def test_partially_visible_mobile_allows_preflight_and_first_sync(setup, monkeypatch):
+    sessions, service, api, _ = setup
+    api.users['v']['mobile_visible'] = False
+    api.users['w'] = {**api.users['u'], 'user_id': 'w'}
+    del api.users['w']['mobile']
+    pages = api.pages
+
+    def pages_with_users(resource, **params):
+        if resource == 'scopes':
+            yield {'department_ids': ['d'], 'user_ids': ['u', 'v', 'w'], 'group_ids': []}
+        else:
+            yield from pages(resource, **params)
+
+    monkeypatch.setattr(api, 'pages', pages_with_users)
+    ready(service)
+    items = service.status()['checks'][-1]['items']
+    assert {i['object_id']: i['message'] for i in items if i.get('field') == 'mobile'} == {
+        'u': '可读', 'v': '不可见', 'w': '未返回'}
+    service.start('admin:ou')
+    assert worker_for(setup).step()
+    with sessions() as db:
+        for user_id, readability in [('v', 'unreadable'), ('w', 'not_collected')]:
+            employee = db.get(Employee, user_id)
+            assert employee.sync_quality == 'complete'
+            assert employee.primary_department_id == 'd'
+            assert employee.mobile is None and employee.field_readability['mobile'] == readability
+
+
 def test_configuration_status_exposes_only_masked_deployment_settings(setup):
     sessions, service, _, _ = setup
     service.settings = Settings(
@@ -104,7 +132,7 @@ def test_field_report_keeps_passed_fields_and_all_independent_failures(setup):
     _, service, api, _ = setup
     api.users['u']['custom_attrs'] = {}
     api.users['u'].pop('job_title')
-    api.users['u'].pop('mobile')
+    api.users['u']['mobile'] = None
     for step in (1, 2, 3):
         service.run_check(step, 'admin:ou')
     status = service.run_check(4, 'admin:ou')
@@ -349,7 +377,7 @@ def test_field_requirements_cover_all_checked_fields_before_preflight(setup):
     assert fields['user:name']['requirement'] == '必填'
     assert fields['user:job_title']['requirement'] == '非必填'
     assert '省略' in fields['user:job_title']['rule']
-    assert fields['user:mobile']['requirement'] == '必填'
+    assert fields['user:mobile']['requirement'] == '样本至少一人可读'
 
 
 def test_optional_contact_facts_report_unknown_without_claiming_read_permissions(setup):
@@ -406,13 +434,13 @@ def test_optional_employee_leader_still_rejects_dangling_or_cyclic_relation(setu
     assert service.status()['phase'] == 'failed'
 
 
-@pytest.mark.parametrize('problem', ['missing_field', 'missing_primary', 'read_failure', 'coverage_changed'])
+@pytest.mark.parametrize('problem', ['empty_mobile', 'invalid_mobile', 'missing_primary', 'read_failure', 'coverage_changed'])
 def test_full_stage_failure_keeps_pending_and_never_automatically_retries(setup, problem):
     sessions, service, api, _ = setup
     ready(service)
     job_id = service.start('admin:ou')
-    if problem == 'missing_field':
-        del api.users['v']['mobile']
+    if problem in ('empty_mobile', 'invalid_mobile'):
+        api.users['v']['mobile'] = '' if problem == 'empty_mobile' else 'invalid'
     elif problem == 'missing_primary':
         api.users['v']['orders'] = []
     elif problem == 'read_failure':

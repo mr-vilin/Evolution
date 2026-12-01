@@ -7,6 +7,7 @@ from sqlalchemy import func, literal, select, union
 
 from app.persistence.models import ChangeLog, Department, Employee, LoginIdentity, PendingFact, SyncJob, SyncJobDetail, SystemSetting
 from app.sync.change_records import visible_record_ids
+from app.directory.mobile_visibility import protect_employee_history
 from app.web import utc_datetime
 
 
@@ -167,7 +168,7 @@ def job_details(db, job_id):
         for row in result:
             if row['object_type'] == 'employee':
                 row['avatar_url'] = avatars.get(row['object_id'])
-    return result
+    return protect_employee_history(db, result)
 
 
 def initialization_date(db):

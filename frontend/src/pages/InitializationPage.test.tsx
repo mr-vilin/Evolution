@@ -33,6 +33,25 @@ it('逐字段显示通过、失败和未校验，标明样本及失败原因', a
   expect(screen.getByText('校验方式：自动抽样；人员 user_id：u、v')).not.toBeNull();
 });
 
+it('手机号部分可读时显示真实比例，同一行的资料错误优先显示失败', async () => {
+  const state = fieldState();
+  const phones = ['readable', 'unreadable', 'not_collected'].map((readability, index) => ({
+    key: `u${index}:mobile`, object_type: 'user', object_id: `u${index}`, field: 'mobile',
+    title: '手机号', status: 'passed', readability, message: ['可读', '不可见', '未返回'][index],
+  }));
+  state.checks[3].items = phones;
+  vi.stubGlobal('fetch', async () => Response.json({ data: state, meta: {} }));
+  const view = render(<App><InitializationPage /></App>);
+  expect(await screen.findByText('部分可读')).not.toBeNull();
+  expect(screen.getByText('可读 1 / 3')).not.toBeNull();
+  view.unmount();
+  phones[2].status = 'failed';
+  phones[2].message = '手机号格式异常';
+  render(<App><InitializationPage /></App>);
+  expect(await screen.findByText('手机号格式异常', { exact: false })).not.toBeNull();
+  expect(within(screen.getByRole('table')).getByText('未通过')).not.toBeNull();
+});
+
 it('检查前即列出填写要求，区分非必填和条件必填', async () => {
   const state: InitializationStatus = { ...base(), checks: [1, 2, 3].map(check), required_fields: [
     { key: 'user:leader_user_id', object_type: 'user', field: 'leader_user_id', title: '直属上级', requirement: '非必填', rule: '允许未配置、空值或接口省略。' },

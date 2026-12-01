@@ -75,6 +75,7 @@ class Publisher:
             }
             if event and not direct:
                 preserve_detail_fields(db, event, candidate)
+            collected_employees = candidate.employees
             candidate=self._defer_unresolved(db,candidate,now)
             if initializing:
                 validate_candidate(candidate)
@@ -109,6 +110,19 @@ class Publisher:
                 if row is not None and row.sync_quality != 'pending_verification':
                     self._log(db, kind, identifier, {'sync_quality': row.sync_quality}, {'sync_quality': 'pending_verification'}, job_id, now)
                     row.sync_quality = 'pending_verification'; changes += 1
+            # 关系待核实会暂缓发布整个人员；已观察到的号码不可见仍须立即生效。
+            unavailable = dict(candidate.unavailable_mobiles)
+            for key in collected_employees.keys() - candidate.employees.keys():
+                unavailable[key] = (collected_employees[key].get('field_readability') or {}).get('mobile')
+            for key in unavailable.keys() - candidate.employees.keys():
+                readability = unavailable[key]
+                if readability in ('unreadable', 'not_collected'):
+                    row = db.get(Employee, key)
+                    if row and (row.mobile is not None or (row.field_readability or {}).get('mobile') != readability):
+                        changes += self._upsert(db, Employee, {
+                            'id': key, 'mobile': None,
+                            'field_readability': {**(row.field_readability or {}), 'mobile': readability},
+                        }, 'employee', job_id, now)
             remaining = dict(candidate.departments)
             while remaining:
                 ready = sorted(key for key, value in remaining.items() if not value['parent_id'] or value['parent_id'] not in remaining)
@@ -134,8 +148,6 @@ class Publisher:
                     changes+=self._publish_inactive_lifecycle(db,value,job_id,now)
                     continue
                 fields = {k: v for k, v in value.items() if k not in {'department_ids', 'quality_issues'}}
-                if 'MOBILE_REQUIRED' in candidate.pending_reasons.get(('employee', key), '') and db.get(Employee, key):
-                    fields.pop('mobile', None)
                 changes += self._upsert(db, Employee, fields, 'employee', job_id, now)
                 db.flush()
                 if value['status']=='inactive': self._revoke_employee_sessions(db,value['feishu_user_id'],job_id,now)
@@ -320,8 +332,6 @@ class Publisher:
             fields.update({key: value[key] for key in (
                 'mobile', 'email', 'avatar_url', 'join_time', 'field_readability', 'is_frozen', 'is_resigned', 'is_activated', 'is_exited', 'is_unjoin'
             ) if key in value})
-        if row is not None and value.get('sync_quality') == 'pending_verification' and not value.get('mobile'):
-            fields.pop('mobile', None)
         fields['sync_quality']=value.get('sync_quality', 'pending_verification')
         changes=self._upsert(db,Employee,fields,'employee',job_id,now)
         db.flush()
