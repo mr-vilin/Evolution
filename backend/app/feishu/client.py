@@ -1,7 +1,11 @@
+from contextlib import contextmanager
+from copy import copy
 import time
 from urllib.parse import quote
 
 import httpx
+
+from .initialization_requests import FeishuRequestFailure, InitializationRequests
 
 
 class FeishuClient:
@@ -10,8 +14,18 @@ class FeishuClient:
         self.app_id, self.app_secret = app_id, app_secret
         self.http = http or httpx.Client(timeout=20, follow_redirects=False)
         self.tokens = {}
+        self.initialization_requests = None
 
-    def _request(self, method, path, token=None, **kwargs):
+    @contextmanager
+    def for_initialization(self, job_id, check_lease, *, transport=None):
+        with InitializationRequests.open(job_id, check_lease, transport) as requests:
+            client = copy(self)
+            client.initialization_requests = requests
+            yield client
+
+    def _request(self, method, path, token=None, *, operation=None, **kwargs):
+        if operation and self.initialization_requests:
+            return self.initialization_requests.request(operation, method, path, token, **kwargs)
         try:
             response = self.http.request(method, 'https://open.feishu.cn/open-apis/' + path, headers={'Authorization': 'Bearer ' + token} if token else {}, **kwargs)
             if response.status_code == 400:
@@ -26,15 +40,27 @@ class FeishuClient:
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             raise RuntimeError('FEISHU_UNAVAILABLE') from None
 
+    def _invalid_response(self, code, reason):
+        if self.initialization_requests:
+            return FeishuRequestFailure(code, reason, exception_type='InvalidResponse',
+                                        **self.initialization_requests.last_response)
+        return RuntimeError(code)
+
     def _token(self, kind):
         cached = self.tokens.get(kind)
         if cached and cached[1] > time.monotonic():
             return cached[0]
-        data = self._request('POST', f'auth/v3/{kind}_access_token/internal', json={'app_id': self.app_id, 'app_secret': self.app_secret})
+        data = self._request('POST', f'auth/v3/{kind}_access_token/internal',
+                             operation='tenant_token' if kind == 'tenant' else None,
+                             json={'app_id': self.app_id, 'app_secret': self.app_secret})
         token = data.get(f'{kind}_access_token')
-        if not token:
-            raise RuntimeError('FEISHU_TOKEN_MISSING')
-        self.tokens[kind] = (token, time.monotonic() + max(0, int(data.get('expire', 0)) - 120))
+        if not isinstance(token, str) or not token:
+            raise self._invalid_response('FEISHU_TOKEN_MISSING', '响应缺少有效令牌')
+        try:
+            lifetime = int(data.get('expire', 0))
+        except (TypeError, ValueError, OverflowError):
+            raise self._invalid_response('FEISHU_API_ERROR', '令牌有效期格式异常') from None
+        self.tokens[kind] = (token, time.monotonic() + max(0, lifetime - 120))
         return token
 
     def login(self, code):
@@ -55,25 +81,27 @@ class FeishuClient:
             query['fetch_child'] = 'false'
         seen = set()
         while True:
-            data = self._request('GET', 'contact/v3/' + path, self._token('tenant'), params=query).get('data')
+            data = self._request('GET', 'contact/v3/' + path, self._token('tenant'), operation=resource, params=query).get('data')
             if not isinstance(data, dict) or not isinstance(data.get('has_more'), bool):
-                raise RuntimeError('INVALID_PAGINATION')
+                raise self._invalid_response('INVALID_PAGINATION', '分页响应格式异常')
+            token = data.get('page_token')
+            if data['has_more'] and (not isinstance(token, str) or not token or token in seen):
+                raise self._invalid_response('INVALID_PAGINATION', '分页令牌缺失或重复')
             yield data
             if not data['has_more']:
                 break
-            token = data.get('page_token')
-            if not token or token in seen:
-                raise RuntimeError('INVALID_PAGINATION')
             seen.add(token)
             query['page_token'] = token
 
     def detail(self, kind, identifier):
         path = 'users' if kind == 'user' else 'departments'
-        data = self._request('GET', f'contact/v3/{path}/{quote(identifier, safe="")}', self._token('tenant'), params={'user_id_type': 'user_id', 'department_id_type': 'open_department_id'}).get('data', {}).get(kind)
+        payload = self._request('GET', f'contact/v3/{path}/{quote(identifier, safe="")}', self._token('tenant'),
+                                operation=kind, params={'user_id_type': 'user_id', 'department_id_type': 'open_department_id'})
+        data = payload['data'].get(kind) if isinstance(payload.get('data'), dict) else None
         if not isinstance(data, dict):
-            raise RuntimeError('FEISHU_DETAIL_MISSING')
+            raise self._invalid_response('FEISHU_DETAIL_MISSING', '响应缺少详情')
         if data.get('user_id' if kind == 'user' else 'open_department_id') != identifier:
-            raise RuntimeError('FEISHU_ID_MISMATCH')
+            raise self._invalid_response('FEISHU_ID_MISMATCH', '详情标识不一致')
         return data
 
     def chat(self, identifier):

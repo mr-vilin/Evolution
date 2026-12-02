@@ -215,6 +215,82 @@ def test_invalid_manual_sample_does_not_change_flow(setup, step, user_id):
     assert service.status() == before
 
 
+@pytest.mark.parametrize('fault', ['persistent', 'temporary', 'invalid_page', 'ancestor'])
+def test_initialization_retries_same_member_page_after_314_departments(setup, fault, caplog):
+    from functools import partial
+    import httpx
+    from app.feishu.client import FeishuClient
+
+    sessions, service, fixture_api, settings = setup
+    ready(service)
+    job_id = service.start('admin:ou')
+    page_calls = []
+    departments = [f'd{i:03}' for i in range(313)] + ['d']
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'private-token', 'expire': 7200})
+        if path.endswith('/scopes'):
+            data = {'department_ids': departments, 'has_more': False}
+        elif path.endswith('/children'):
+            data = {'items': [], 'has_more': False}
+        elif path.endswith('/custom_attrs'):
+            data = next(fixture_api.pages('custom_attrs'))
+        elif path.endswith('/find_by_department'):
+            department = request.url.params['department_id']
+            cursor = request.url.params.get('page_token')
+            page_calls.append((department, cursor))
+            if department == '0' and len(page_calls) == 316:
+                data = {'items': [], 'has_more': True, 'page_token': 'private-cursor'}
+            elif cursor and fault == 'invalid_page':
+                return httpx.Response(200, json={'code': 0, 'data': None}, headers={'X-Request-Id': 'LOG-314'})
+            elif cursor and (fault == 'persistent' or page_calls.count((department, cursor)) == 1):
+                return httpx.Response(503, json={'code': 120, 'msg': 'private-body'},
+                                      headers={'X-Tt-Logid': 'LOG-314', 'Retry-After': '0'})
+            else:
+                data = {'items': [{'user_id': 'u'}] if department == 'd' else [], 'has_more': False}
+        elif '/departments/' in path:
+            identifier = path.rsplit('/', 1)[1]
+            if identifier == 'missing-parent':
+                return httpx.Response(403, json={'code': 99991672}, headers={'X-Request-Id': 'LOG-314'})
+            parent = 'missing-parent' if fault == 'ancestor' and identifier == 'd' else '0'
+            data = {'department': dict(fixture_api.departments['d'], open_department_id=identifier, parent_department_id=parent)}
+        else:
+            data = {'user': fixture_api.users['u']}
+        return httpx.Response(200, json={'code': 0, 'data': data})
+
+    transport = httpx.MockTransport(respond)
+    with httpx.Client(transport=transport) as http:
+        api = FeishuClient('app', 'secret', http)
+        api.for_initialization = partial(api.for_initialization, transport=transport)
+        worker = Worker(sessions, Collector(api), initialization_settings=settings)
+        assert worker.acquire(utcnow()) and worker.step()
+    status = service.status()
+    assert page_calls.count(('d', None)) == 1
+    if fault == 'temporary':
+        assert status['complete']
+        with sessions() as db:
+            assert db.get(SyncJob, job_id).status == 'succeeded'
+            assert len(list(db.scalars(select(Employee)))) == 1
+    else:
+        message = status['last_error']['message']
+        if fault == 'persistent':
+            assert '读取部门成员列表' in message and '503' in message and '3 次' in message
+        elif fault == 'invalid_page':
+            assert status['last_error']['code'] == 'INVALID_PAGINATION'
+            assert '分页响应格式异常' in message and '1 次' in message
+        else:
+            assert '读取部门详情' in message and '缺少接口权限' in message and '1 次' in message
+        expected_employees = 1 if fault == 'ancestor' else 0
+        assert f'314 个部门、{expected_employees} 个人员详情' in message
+        assert job_id in caplog.text and 'LOG-314' in caplog.text
+        assert 'private-' not in caplog.text and 'private-' not in message
+        with sessions() as db:
+            assert db.get(SyncJob, job_id).error_detail == message
+            assert not list(db.scalars(select(Department)))
+
+
 def worker_for(setup):
     sessions, _, api, settings = setup
     worker = Worker(sessions, Collector(api), initialization_settings=settings)

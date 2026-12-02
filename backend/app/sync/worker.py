@@ -1,4 +1,5 @@
 """独立同步进程，租约隔离与短事务发布。"""
+from contextlib import nullcontext
 import secrets
 import json
 import threading
@@ -7,6 +8,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select
 from app.persistence.models import WorkerLease, SyncJob, EventInbox, SystemSetting, DatasetState, Department, Employee, EmployeeDepartment, PendingFact, ChangeLog, SyncStaging
+from app.feishu.client import FeishuClient
+from app.feishu.initialization_requests import FeishuRequestFailure
 from app.sync.collector import Candidate
 from app.persistence.repositories import SqlSyncJobRepository
 from app.capabilities.receipts import ReceiptRepository
@@ -84,7 +87,11 @@ class Worker:
             self.current_job = (job.id, job.lease_generation)
             try:
                 if job.type == 'initialize':
-                    self._initialize(job)
+                    api = self.collector.api
+                    context = (api.for_initialization(job.id, self._check_retry_lease)
+                               if isinstance(api, FeishuClient) else nullcontext(api))
+                    with context as initialization_api:
+                        self._initialize(job, initialization_api)
                     return True
                 self._refresh_coverage()
                 if hasattr(self.collector,'progress'): self.collector.progress=self._progress
@@ -147,19 +154,31 @@ class Worker:
             return True
         return False
 
-    def _initialize(self, job):
+    def _check_retry_lease(self):
+        job_id, generation = self.current_job
+        now = utcnow()
+        with self.sessions() as db:
+            worker = db.get(WorkerLease, 1)
+            job = db.get(SyncJob, job_id)
+            if (not worker or worker.owner != self.owner or worker.generation != self.generation
+                    or not worker.expires_at or worker.expires_at <= now
+                    or not job or job.status != 'running' or job.lease_generation != generation
+                    or not job.lease_expires_at or job.lease_expires_at <= now):
+                raise ValueError('STALE_LEASE')
+
+    def _initialize(self, job, api):
         from app.config import get_settings
         from app.initialization.service import InitializationService
         from app.initialization.validation import InitializationCollector, InitializationFailure, validate_definitions
         settings = self.initialization_settings or get_settings()
-        service = InitializationService(self.sessions, settings, self.collector.api)
+        service = InitializationService(self.sessions, settings, api)
         flow, mappings = service.execution_context(job.id)
-        definitions = validate_definitions([item for page in self.collector.api.pages('custom_attrs') for item in page.get('items', [])], mappings)
+        definitions = validate_definitions([item for page in api.pages('custom_attrs') for item in page.get('items', [])], mappings)
         if definitions != flow.get('definitions'):
             raise InitializationFailure('PREFLIGHT_STALE', '自定义字段定义已变化，请重新开始')
-        collector = InitializationCollector(self.collector.api, mappings, definitions, self._progress)
+        collector = InitializationCollector(api, mappings, definitions, self._progress)
         candidate = collector.run()
-        current_definitions = validate_definitions([item for page in self.collector.api.pages('custom_attrs') for item in page.get('items', [])], mappings)
+        current_definitions = validate_definitions([item for page in api.pages('custom_attrs') for item in page.get('items', [])], mappings)
         if current_definitions != definitions:
             raise InitializationFailure('PREFLIGHT_STALE', '同步期间自定义字段定义已变化，请重新开始')
         service.execution_context(job.id)
@@ -267,6 +286,17 @@ class Worker:
             failure = isinstance(exc, InitializationFailure)
             row.error_code = exc.code if failure else str(exc) if str(exc) in SAFE_SYNC_ERRORS else 'SYNC_FAILED'
             row.error_detail = exc.message if failure else '飞书读取或后台处理失败，请检查连接和权限后重来' if row.type == 'initialize' else None
+            if row.type == 'initialize' and isinstance(exc, FeishuRequestFailure):
+                progress_row = db.get(SystemSetting, 'job_progress:' + row.id)
+                progress = json.loads(progress_row.value) if progress_row else {}
+                departments = progress.get('departments_processed', 0)
+                employees = progress.get('employees_processed', 0)
+                row.error_code = str(exc)
+                row.error_detail = exc.summary(departments, employees)
+                logging.getLogger(__name__).error('initialization.request_failed %s', json.dumps({
+                    **exc.fields, 'phase': row.phase, 'departments_processed': departments,
+                    'employees_processed': employees, 'error_code': row.error_code,
+                }))
             row.phase = 'collection_failed'
             row.status = 'queued' if row.type != 'initialize' and row.attempt < 5 else 'failed'
             if row.status == 'queued':
