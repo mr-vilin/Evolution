@@ -6,6 +6,8 @@ from enum import Enum
 from datetime import datetime,timezone
 from urllib.parse import urlsplit
 
+from app.feishu.initialization_requests import FeishuRequestFailure
+
 
 @dataclass
 class Candidate:
@@ -314,6 +316,8 @@ class Collector:
                 result.departments[identifier] = department
                 if department["parent_id"]:
                     queue.append(department["parent_id"])
+            except FeishuRequestFailure:
+                raise
             except RuntimeError:
                 result.pending.append(("department", identifier))
 
