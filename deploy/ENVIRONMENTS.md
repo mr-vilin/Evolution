@@ -12,18 +12,22 @@
 
 | 项目 | 本地 Docker | 线上测试 | 正式 |
 | --- | --- | --- | --- |
-| 状态 | 已建立，Docker Desktop Linux | 已建立，app/MCP 已停，MySQL 仍运行 | 已登记目标及配置路径，待完成首次部署 |
+| 状态 | 已建立，Docker Desktop Linux | 已建立，app/MCP 已停，MySQL 仍运行 | 以受限部署验收记录为准 |
 | 主机入口 | 当前 Windows 开发机 | SSH 别名 `tencent_test_col`，既有可信主机密钥 | SSH 别名 `bjbh` |
 | 部署目录 | 仓库根目录 | `/srv/organization-directory` | `/srv/evolution` |
 | Compose | `compose.yaml` | `compose.json` | 计划使用 `compose.yaml` |
 | Compose 项目 | `evolution` | `organization-directory` | `evolution`，生产数据卷 `evolution-production-mysql-data` |
 | 应用入口 | `http://127.0.0.1:8000`；仅用于本机检查，正式登录 HTTPS 入口待登记 | `https://test-organization.bzg.company` | `https://evolution.bzg.company`，登录回调为 `/admin/auth/callback` |
-| 容器 | app、mcp、mysql；migrate 为一次性服务 | 同左 | 沿用既定拓扑，实例与凭据独立 |
-| 数据库 | `evolution`，应用账号 `evolution`。实测 `0022_mysql_general_ci`（MySQL 8.4.11） | 实测 `0010_initialization_wizard`；MySQL 8.4.11 | 待创建及实测，不能假定同测试 |
-| 最近镜像 | `evolution-runtime:release-20261120-093830-b44b7fe9`（0.4.0 开发构建） | `organization-directory-runtime:coverage-20261026-01` | 无 |
+| 容器 | app、mcp、mysql；migrate 为一次性服务 | 同左 | 以受限部署验收记录为准 |
+| 数据库 | `evolution`，应用账号 `evolution`。实测 `0022_mysql_general_ci`（MySQL 8.4.11） | 实测 `0010_initialization_wizard`；MySQL 8.4.11 | 以受限环境配置及验收记录为准 |
+| 最近镜像 | `evolution-runtime:release-20261120-093830-b44b7fe9`（0.4.0 开发构建） | `organization-directory-runtime:coverage-20261026-01` | 以受限部署验收记录为准 |
 | 凭据来源 | 仓库 `.env` 和 Docker Desktop 当前身份 | 远端原 Compose／受限配置、SSH 当前身份、`sudo -n docker` | `/srv/evolution/.env`，权限 `0600`，独立生产凭据 |
 
-这里的版本和镜像是核实快照；每次运行 `inspect` 获取当前状态。`AGENT_ENVIRONMENT` 是能力安全策略字段，不能据它的值认定部署主机是测试或正式环境。
+这里的版本和镜像是核实快照；每次运行 `inspect` 获取当前状态。正式环境的实际数据库地址、版本和运行状态以受限环境配置及验收记录为准。`AGENT_ENVIRONMENT` 是能力安全策略字段，不能据它的值认定部署主机是测试或正式环境。
+
+### 外部数据库部署
+
+正式环境若采用独立 MySQL，使用目标环境 `.env` 的 `DATABASE_URL` 配置连接。切换前核对目标数据库版本、字符集、迁移版本和数据状态，按数据库迁移与恢复流程取得相应授权后完成必要的迁移或空库初始化。随后使用固定镜像重建 app/MCP，并通过 `release.py verify` 验收。外部数据库部署使用 `--no-deps` 更新应用服务，避免启动 Compose 内的 MySQL 依赖。
 
 2026-11-18 已按当次授权完成本地 0013→0020 的加密备份、隔离恢复及迁移演练、业务库迁移与同制品发布；原有 22 张业务表结构及全部列的数据摘要保持一致。迁移入口见 [0020 手册](migrations/0020-tencent-finance.md)，最终验证、证据与跨迁移回退边界见[本地发布记录](../docs/architecture/local-tencent-finance-deployment-2026-11-18.md)。本记录不授权后续环境迁移或发布。
 

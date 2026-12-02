@@ -41,6 +41,6 @@
       "mcp"
     ],
     "base_url": "https://evolution.bzg.company",
-    "notes": "生产配置位于 /srv/evolution/.env。独立生产数据卷，首次部署使用 bootstrap；本地 Docker 为开发与测试环境。"
+    "notes": "生产配置位于 /srv/evolution/.env。首次部署使用 bootstrap，数据库连接以目标环境配置为准；本地 Docker 为开发与测试环境。"
   }
 }
