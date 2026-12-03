@@ -35,5 +35,8 @@ export function useResource<T>(path: string | null, retainOnReload = false, stag
     return () => { current = false; controller.abort(); };
   }, [path, revision, retainOnReload, received]);
 
+  if (previousPath.current !== path) {
+    return { data: null, meta: {} as Meta, error: null, loading: Boolean(path), reload };
+  }
   return { data, meta, error, loading, reload };
 }

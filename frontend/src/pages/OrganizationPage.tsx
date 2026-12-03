@@ -227,7 +227,7 @@ export function OrganizationPage() {
           <div className="org-members-toolbar">
             <div className="org-member-filters">
               <Select aria-label="账号状态" value={accountStatus} disabled={statusView !== 'none'} onChange={setAccountStatus} options={accountOptions}
-                optionRender={option => <span className="org-account-option"><span>{option.label}</span>{option.value !== 'all' &&
+                optionRender={option => <span className="org-account-option"><span>{option.label}</span>{option.value !== 'all' && people.accountCounts[String(option.value)] !== undefined &&
                   <Badge count={people.accountCounts[String(option.value)] ?? 0} showZero overflowCount={Number.MAX_SAFE_INTEGER}
                     color={accountBadgeColors[String(option.value)]}
                     styles={{ indicator: { color: ['unjoin', 'unknown'].includes(String(option.value)) ? token.colorText : undefined } }} />}</span>} />

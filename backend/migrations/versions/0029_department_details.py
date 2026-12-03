@@ -26,10 +26,15 @@ def upgrade():
 def downgrade():
     if not context.is_offline_mode():
         scripts = ScriptDirectory.from_config(context.config)
-        target = scripts.get_revision(context.get_revision_argument()) if not str(context.get_revision_argument()).startswith('-') else None
         argument = context.get_revision_argument()
-        steps = int(argument[1:]) if isinstance(argument, str) and argument.startswith('-') and argument[1:].isdigit() else 0
-        if steps > 9 or (not steps and (target is None or target.revision < '0020')):
+        # 旧迁移也会读取相同的相对步数。-5 起至少有一个下游迁移会检查财务证据。
+        relative = isinstance(argument, str) and argument.startswith('-')
+        if relative:
+            check_evidence = int(argument[1:]) >= 5
+        else:
+            target = scripts.get_revision(argument)
+            check_evidence = target is None or target.revision < '0020_tencent_history'
+        if check_evidence:
             scripts.get_revision('0020_tencent_history').module.check_downgrade(argument)
     op.drop_table('feishu_tenant_token')
     op.drop_column('department', 'chat_id')
