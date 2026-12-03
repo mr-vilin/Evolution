@@ -39,8 +39,11 @@ def test_organization_schema_preserves_existing_data_on_upgrade_and_downgrade(mi
     assert check_schema(engine)['errors'] == []
     command.downgrade(config, TARGET)
     with Session(engine) as db:
-        root = db.get(Department, '0')
-        shop = db.get(Department, 'shop')
+        # 此时处于历史迁移版本，只读取该版本的列。
+        department = select(Department.id, Department.is_root, Department.last_sync_at, Department.sync_quality,
+                            Department.create_time, Department.update_time)
+        root = db.execute(department.where(Department.id == '0')).one()
+        shop = db.execute(department.where(Department.id == 'shop')).one()
         employee = db.get(Employee, 'u')
         relation = db.get(EmployeeDepartment, ('u', 'shop'))
         assert root.is_root is True and root.last_sync_at == SYNC_TIME

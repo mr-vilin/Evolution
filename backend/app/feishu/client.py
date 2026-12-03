@@ -14,7 +14,17 @@ class FeishuClient:
         self.app_id, self.app_secret = app_id, app_secret
         self.http = http or httpx.Client(timeout=20, follow_redirects=False)
         self.tokens = {}
+        self.tenant_cache = None
         self.initialization_requests = None
+
+    @classmethod
+    def from_settings(cls, settings, sessions, http=None):
+        from .tenant_tokens import TenantTokenCache
+        secret = settings.feishu_app_secret.get_secret_value()
+        client = cls(settings.feishu_app_id, secret, http)
+        client.tenant_cache = TenantTokenCache(sessions, settings.agent_environment, settings.feishu_app_id,
+                                              settings.feishu_tenant_key, secret)
+        return client
 
     @contextmanager
     def for_initialization(self, job_id, check_lease, *, transport=None):
@@ -47,9 +57,16 @@ class FeishuClient:
         return RuntimeError(code)
 
     def _token(self, kind):
+        if kind == 'tenant' and self.tenant_cache is not None:
+            return self.tenant_cache.get(lambda: self._fetch_token(kind))
         cached = self.tokens.get(kind)
         if cached and cached[1] > time.monotonic():
             return cached[0]
+        token, lifetime = self._fetch_token(kind)
+        self.tokens[kind] = (token, time.monotonic() + (max(0, lifetime - 120) if kind == 'app' else lifetime))
+        return token
+
+    def _fetch_token(self, kind):
         data = self._request('POST', f'auth/v3/{kind}_access_token/internal',
                              operation='tenant_token' if kind == 'tenant' else None,
                              json={'app_id': self.app_id, 'app_secret': self.app_secret})
@@ -60,8 +77,9 @@ class FeishuClient:
             lifetime = int(data.get('expire', 0))
         except (TypeError, ValueError, OverflowError):
             raise self._invalid_response('FEISHU_API_ERROR', '令牌有效期格式异常') from None
-        self.tokens[kind] = (token, time.monotonic() + max(0, lifetime - 120))
-        return token
+        if lifetime <= 0:
+            raise self._invalid_response('FEISHU_API_ERROR', '令牌有效期无效')
+        return token, lifetime
 
     def login(self, code):
         data = self._request('POST', 'authen/v1/oidc/access_token', self._token('app'), json={'grant_type': 'authorization_code', 'code': code}).get('data', {})

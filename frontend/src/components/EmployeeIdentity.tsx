@@ -21,14 +21,13 @@ export function CopyUserId({ employee }: { employee: Employee }) {
 export function EmployeeAccountStatus({ employee }: { employee: Employee }) {
   const { token } = theme.useToken();
   const flags = employee.account_status ?? {};
-  const items: Array<[string, string]> = [];
-  if (flags.is_activated === true) items.push(['已激活', token.colorSuccess]);
-  if (flags.is_activated === false) items.push(['未激活', token.colorWarning]);
-  if (flags.is_frozen === true) items.push(['已暂停', token.colorError]);
-  if (flags.is_unjoin === true) items.push(['未加入', token.colorWarning]);
-  if (flags.is_resigned === true) items.push(['已离职', token.colorTextSecondary]);
-  if (flags.is_exited === true) items.push(['已退出', token.colorTextSecondary]);
-  const hasUnknown = ['is_activated', 'is_frozen', 'is_unjoin', 'is_resigned', 'is_exited'].some(key => flags[key as keyof typeof flags] == null);
-  return <span className="employee-status-tags">{items.map(([label, color]) => <Tag key={label} variant="filled" color={color}>{label}</Tag>)}
-    {(hasUnknown || !items.length) && <Tag variant="filled">状态未知</Tag>}</span>;
+  const states = [
+    [flags.is_resigned === true, '已离职', token.colorTextSecondary],
+    [flags.is_frozen === true, '已暂停', token.colorError],
+    [flags.is_activated === true, '已激活', token.colorSuccess],
+    [flags.is_activated === false, '未激活', token.colorWarning],
+    [flags.is_unjoin === true, '未加入', token.colorWarning],
+  ] as const;
+  const status = states.find(([matches]) => matches);
+  return <span className="employee-status-tags"><Tag variant="filled" color={status?.[2]}>{status?.[1] ?? '状态未知'}</Tag></span>;
 }

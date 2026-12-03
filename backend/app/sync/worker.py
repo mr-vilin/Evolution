@@ -334,7 +334,7 @@ def main():
     verified = bool(settings.coverage_all_members_verified and settings.coverage_departmentless_verified and settings.coverage_acceptance_reference.strip())
     from app.feishu.binding import custom_attrs
     mappings = custom_attrs(runtime.sessions)
-    worker = Worker(runtime.sessions, Collector(FeishuClient(settings.feishu_app_id, settings.feishu_app_secret.get_secret_value()), verified, custom_mappings=mappings, employee_type_options=set((mappings.get('employee_type_options') or {}).keys())))
+    worker = Worker(runtime.sessions, Collector(FeishuClient.from_settings(settings, runtime.sessions), verified, custom_mappings=mappings, employee_type_options=set((mappings.get('employee_type_options') or {}).keys())))
     stop = threading.Event()
     while not worker.acquire(utcnow()): time.sleep(5)
     worker.recover(utcnow())

@@ -13,7 +13,7 @@ router = APIRouter(prefix='/admin/api/initialization')
 def get_initialization_service(runtime=Depends(get_runtime), settings=Depends(get_settings)):
     if runtime is None:
         raise HTTPException(503, {'code': 'DATABASE_NOT_CONFIGURED', 'message': '数据库尚未配置'})
-    api = FeishuClient(settings.feishu_app_id, settings.feishu_app_secret.get_secret_value()) if settings.feishu_app_secret else None
+    api = FeishuClient.from_settings(settings, runtime.sessions) if settings.feishu_app_secret else None
     try:
         yield InitializationService(runtime.sessions, settings, api)
     finally:

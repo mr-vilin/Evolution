@@ -13,6 +13,7 @@ dependencies = [
   "tzdata==2026.6",
   "PyYAML==6.0.3",
   "httpx==0.28.1",
+  "cryptography==50.0.1",
   "lark-oapi==1.7.3",
   "alembic==1.16.5",
   "fastapi==0.116.1",

@@ -167,22 +167,13 @@ def event_update(db, event, state, now):
                 update.fields['field_readability'] = {**(row.field_readability or {}), **known}
         return update
     fields = set(payload['changed_fields']) - {identity}
+    # 部门变更事件的精简正文不足以确认群绑定和全体负责人。
+    if model is Department and (event.event_type.endswith('created_v3') or
+                                fields & {'leader_user_id', 'leaders', 'chat_id'} or
+                                row is None or row.leaders is None or row.chat_id is None):
+        return None
     if event.event_type.endswith('created_v3'):
-        if row or model is Employee or object_id == '0':
-            return None
-        parent = after.get('parent_department_id')
-        name = after.get('name')
-        if (not isinstance(parent, str) or not parent or not db.get(Department, parent)
-                or not isinstance(name, str) or not name.strip() or len(name) > 255
-                or status.get('is_deleted') is not False):
-            return None
-        try:
-            leader = mapped_leader(db, after.get('leader_user_id'))
-        except ValueError:
-            return None
-        update.candidate.departments[object_id] = dict(id=object_id, feishu_department_id=object_id,
-            parent_id=parent, name=name, status='active', sync_quality='complete', leader_user_id=leader)
-        return update
+        return None
     if not row or row.status != 'active' or row.sync_quality != 'complete':
         return None
     allowed = {'name', 'leader_user_id', 'parent_department_id' if model is Department else 'job_title'}

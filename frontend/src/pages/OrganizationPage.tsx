@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Alert, App, Badge, Button, Card, ConfigProvider, Drawer, Input, Select, Space, Statistic, Switch, Tag, Tooltip, Tree, Typography, theme } from 'antd';
-import { CaretDownFilled, EditOutlined, EyeOutlined, LeftOutlined, MenuOutlined, ReloadOutlined, RightOutlined, SyncOutlined } from '@ant-design/icons';
+import { CaretDownFilled, EyeOutlined, LeftOutlined, MenuOutlined, ReloadOutlined, RightOutlined, SyncOutlined } from '@ant-design/icons';
 import { useNavigate } from '@umijs/max';
 import type { DataNode } from 'antd/es/tree';
 import type { TreeProps } from 'antd';
@@ -11,7 +11,6 @@ import { datasetQuery, sameDataset, useOrganizationPeople, useOrganizationTree }
 import { PageHeader } from '../components/PageHeader';
 import { ResourceTable } from '../components/ResourceTable';
 import { TableActionButton } from '../components/TableActionButton';
-import { StoreEditor } from '../components/StoreEditor';
 import { EmployeeDepartments } from '../components/EmployeeDepartments';
 import { EmployeeDetailDrawer } from '../components/EmployeeDetailDrawer';
 import { DepartmentDetailDrawer } from '../components/DepartmentDetailDrawer';
@@ -61,7 +60,6 @@ export function OrganizationPage() {
   const [treeOpen, setTreeOpen] = useState(false);
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [singleOpen, setSingleOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const grid = useRef<HTMLDivElement>(null);
   const retries = useRef(0);
@@ -79,9 +77,9 @@ export function OrganizationPage() {
   const searchResource = useResource<Department[]>(search.trim() && tree.ready
     ? '/admin/api/organization/search' + query({ keyword: search.trim(), include_inactive: includeInactive, ...datasetQuery(tree.meta) }) : null);
   const companySummary = useResource<OrganizationSummary>(tree.ready
-    ? '/admin/api/organization/summary' + query({ department_id: '0', ...datasetQuery(tree.meta) }) : null);
+    ? '/admin/api/organization/summary' + query({ department_id: '0', ...datasetQuery(tree.meta) }) : null, false, 'summary');
   const departmentSummary = useResource<OrganizationSummary>(tree.ready && selected !== '0'
-    ? '/admin/api/organization/summary' + query({ department_id: selected, ...datasetQuery(tree.meta) }) : null);
+    ? '/admin/api/organization/summary' + query({ department_id: selected, ...datasetQuery(tree.meta) }) : null, false, 'summary');
   const summary = selected === '0' ? companySummary : departmentSummary;
   const companyStats = companySummary.data?.department_id === '0' && sameDataset(companySummary.meta, tree.meta) ? companySummary.data : null;
   const activeSummary = summary.data?.department_id === selected && sameDataset(summary.meta, tree.meta) ? summary.data : null;
@@ -112,6 +110,12 @@ export function OrganizationPage() {
   const current = selected === '0' ? ROOT : [...tree.nodes, ...(searchResource.data ?? [])].find(row => row.id === selected);
   const hits = new Set((searchResource.meta.matched_ids as string[] | undefined) ?? []);
   function retry() { retries.current = 0; tree.reload(); }
+  const peopleError = tree.branches['0']?.error ?? summary.error ?? people.error;
+  const retryPeople = tree.branches['0']?.error || peopleError?.code === 'DATASET_CHANGED'
+    ? retry : summary.error ? summary.reload : people.retry;
+  const emptyContent = peopleError
+    ? <Alert type="error" showIcon title={peopleError.message} action={<Button onClick={retryPeople}>重试</Button>} />
+    : people.loading || people.total === undefined ? <span role="status">正在加载人员</span> : '暂无数据';
   const byId = new Map(visible.map(row => [row.id, row]));
   const nodes = new Map<string, DataNode>();
   for (const department of [ROOT, ...visible.filter(row => row.id !== '0')]) {
@@ -177,7 +181,7 @@ export function OrganizationPage() {
     Tooltip: { borderRadius: 4 },
     Form: { labelColor: token.colorTextSecondary },
     Descriptions: { labelColor: token.colorTextSecondary },
-  } }}><PageHeader className="organization-page" title="组织架构" description="浏览部门与当前成员，维护门店属性。"
+  } }}><PageHeader className="organization-page" title="组织架构" description="浏览部门与当前成员。"
     extra={<Button className="tree-trigger" icon={<MenuOutlined />} onClick={() => setTreeOpen(true)}>选择部门</Button>}>
     {notice && <Alert type="warning" showIcon title={notice} />}
     <div className={`org-grid${treeCollapsed ? ' org-grid-tree-collapsed' : ''}`} ref={grid}>
@@ -210,24 +214,20 @@ export function OrganizationPage() {
           title={<div className="org-members-header">
           <div className="org-department-heading">
             <Typography.Title level={5} className="org-department-name" style={{ margin: 0 }}>{statusView === 'none' ? current?.name ?? '当前部门' : statusViews[`${statusView}_count`].label}</Typography.Title>
-            <Typography.Text className="org-member-count" type="secondary" aria-live="polite">共{people.total}人</Typography.Text>
+            {people.total !== undefined && <Typography.Text className="org-member-count" type="secondary" aria-live="polite">共{people.total}人</Typography.Text>}
             {statusView === 'none' && current && current.id !== '0' && <Space className="org-department-actions" size={8}>
               <Tooltip title="更新此部门及后代" trigger={['hover', 'focus']}>
                 <Button type="text" size="small" aria-label="更新此部门及后代" icon={<SyncOutlined />} loading={syncing} onClick={() => void subtreeSync()} />
               </Tooltip>
-              <Tooltip title="编辑门店资料" trigger={['hover', 'focus']}>
-                <Button type="text" size="small" aria-label="编辑门店资料" icon={<EditOutlined />} disabled={current.status !== 'active'} onClick={() => setSingleOpen(true)} />
-              </Tooltip>
-              <Tooltip title="查看部门详情" trigger={['hover', 'focus']}>
-                <Button type="text" size="small" aria-label="查看部门详情" icon={<EyeOutlined />} onClick={() => setDepartmentId(current.id)} />
-              </Tooltip>
+              <TableActionButton tooltip="查看部门详情" size="small" aria-label="查看部门详情"
+                icon={<EyeOutlined />} onClick={() => setDepartmentId(current.id)} />
             </Space>}
           </div>
         </div>}>
           <div className="org-members-toolbar">
             <div className="org-member-filters">
               <Select aria-label="账号状态" value={accountStatus} disabled={statusView !== 'none'} onChange={setAccountStatus} options={accountOptions}
-                optionRender={option => <span className="org-account-option"><span>{option.label}</span>{option.value !== 'all' &&
+                optionRender={option => <span className="org-account-option"><span>{option.label}</span>{option.value !== 'all' && people.accountCounts[String(option.value)] !== undefined &&
                   <Badge count={people.accountCounts[String(option.value)] ?? 0} showZero overflowCount={Number.MAX_SAFE_INTEGER}
                     color={accountBadgeColors[String(option.value)]}
                     styles={{ indicator: { color: ['unjoin', 'unknown'].includes(String(option.value)) ? token.colorText : undefined } }} />}</span>} />
@@ -244,14 +244,13 @@ export function OrganizationPage() {
             </div>
             <Input.Search className="org-member-search" aria-label="搜索人员" allowClear placeholder="搜索姓名、完整手机号或user_id" value={keyword} onChange={event => setKeyword(event.target.value)} />
           </div>
-          {summary.error && <Alert type="error" showIcon title={summary.error.message} action={<Button onClick={summary.error.code === 'DATASET_CHANGED' ? retry : summary.reload}>重试</Button>} />}
-          {(people.loading || people.error || people.cursor) && <div className="org-people-feedback">
+          {people.data.length > 0 && (people.loading || people.error || people.cursor) && <div className="org-people-feedback">
             {people.loading && <Typography.Text role="status">正在加载人员</Typography.Text>}
             {people.error && <Alert type="error" showIcon title={people.error.message} action={<Button onClick={people.error.code === 'DATASET_CHANGED' ? retry : people.retry}>重试</Button>} />}
             {!people.loading && !people.error && people.cursor && <Button size="small" onClick={() => void people.more()}>加载更多人员</Button>}
           </div>}
           <div ref={table} className="org-people-scroll" role="region" aria-label="部门人员列表" tabIndex={0}>
-            <ResourceTable<Employee> rowKey="id" dataSource={people.data} pagination={false} rowHoverable={false}
+            <ResourceTable<Employee> rowKey="id" dataSource={people.data} locale={{ emptyText: emptyContent }} pagination={false} rowHoverable={false}
               tableLayout="fixed" columnsState={{ value: { actions: { fixed: fixActions ? 'right' : undefined } } }}
               scroll={{ x: nameWidth + 1336 + actionWidth, y: bodyHeight }} onScroll={event => {
             const element = event.currentTarget; if (element.scrollHeight - element.scrollTop - element.clientHeight < 100 && people.cursor && !people.loading && !people.error) void people.more();
@@ -276,8 +275,6 @@ export function OrganizationPage() {
     <EmployeeDetailDrawer employeeId={employeeId} onClose={() => setEmployeeId(undefined)} />
     <DepartmentDetailDrawer departmentId={departmentId} onClose={() => setDepartmentId(undefined)} />
     <Drawer className="tree-drawer" title="选择部门" placement="left" size={360} open={treeOpen} onClose={() => setTreeOpen(false)}>{treePanel}</Drawer>
-    <StoreEditor departments={current ? [current] : []} dataVersion={tree.meta.data_version} open={singleOpen}
-      onClose={() => setSingleOpen(false)} onConflict={recover} onSaved={() => tree.reload()} />
   </PageHeader></ConfigProvider>;
 }
 export default OrganizationPage;

@@ -43,7 +43,7 @@ def test_history_migration_roundtrip_retains_existing_month_and_validates_orm_co
         assert len(rows)==2 and all(any('\u4e00'<=c<='\u9fff' for c in row[2]) for row in rows)
 
 
-@pytest.mark.parametrize('target',['0019_tencent_daily','0018_tencent_monthly','0017_tencent_maintenance'])
+@pytest.mark.parametrize('target',['0019_tencent_daily','0018_tencent_monthly','0017_tencent_maintenance','-9'])
 def test_history_progress_or_range_jobs_block_downgrade_before_any_ddl(cost_http,monkeypatch,target):
     from app.tencent import cost_router
     from app.tencent.cost_scheduler import TencentCostScheduler
@@ -56,7 +56,10 @@ def test_history_progress_or_range_jobs_block_downgrade_before_any_ddl(cost_http
     before=structure(sessions)
     with pytest.raises(RuntimeError,match='TENCENT_HISTORY_DOWNGRADE_EVIDENCE'):command.downgrade(alembic(),target)
     assert structure(sessions)==before
-    with sessions() as db:assert db.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==CURRENT_SCHEMA_HEAD
+    with sessions() as db:
+        assert db.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==CURRENT_SCHEMA_HEAD
+        db.execute(text('SELECT leaders, chat_id FROM department LIMIT 0'))
+        db.execute(text('SELECT scope FROM feishu_tenant_token LIMIT 0'))
 
 
 @pytest.mark.parametrize('target',['0018_tencent_monthly','0017_tencent_maintenance'])

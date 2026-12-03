@@ -44,7 +44,7 @@ def test_initial_tree_only_reads_top_level_and_search_returns_ancestors(organiza
     assert client.get('/admin/api/organization/search', params={'keyword': 'c'}).json()['data'] == []
 
 
-def test_company_summary_counts_all_records_once_and_only_explicit_status_facts(organization_client):
+def test_company_panels_count_each_account_by_its_display_status(organization_client):
     client, sessions = organization_client
     params = {'dataset_epoch': 'e', 'data_version': 1}
     empty = client.get('/admin/api/organization/summary', params=params)
@@ -55,7 +55,7 @@ def test_company_summary_counts_all_records_once_and_only_explicit_status_facts(
         db.get(Department, 'x').status = 'inactive'
         db.add_all([
             Employee(id='a1', feishu_user_id='a1', name='重叠状态', is_activated=False, is_unjoin=True),
-            Employee(id='a2', feishu_user_id='a2', name='历史离职', status='inactive', is_resigned=True),
+            Employee(id='a2', feishu_user_id='a2', name='历史离职', status='inactive', is_resigned=True, is_activated=False, is_unjoin=True),
             Employee(id='a3', feishu_user_id='a3', name='未知状态'),
             Employee(id='a4', feishu_user_id='a4', name='已激活', is_activated=True, is_unjoin=False, is_resigned=False),
         ])
@@ -64,7 +64,11 @@ def test_company_summary_counts_all_records_once_and_only_explicit_status_facts(
                     EmployeeDepartment(employee_id='a1', department_id='b', is_active=True)])
     response = client.get('/admin/api/organization/summary', params=params).json()
     assert response['data'] == dict(department_id='0', department_count=3, employee_count=4,
-                                    unactivated_count=1, unjoin_count=1, resigned_count=1, member_count=3, members_limited=False)
+                                    unactivated_count=1, unjoin_count=0, resigned_count=1, member_count=3, members_limited=False)
+    for status, expected in [('unactivated', ['a1']), ('unjoin', []), ('resigned', ['a2'])]:
+        page = client.get('/admin/api/organization/employees', params={**params, 'department_id': '0', 'view_status': status}).json()
+        assert [row['id'] for row in page['data']] == expected
+        assert page['meta']['total_count'] == response['data'][f'{status}_count']
     assert response['meta']['dataset_epoch'] == 'e'
     assert response['meta']['data_version'] == 1
     assert client.get('/admin/api/organization/summary', params={**params, 'dataset_epoch': 'old'}).status_code == 409
@@ -107,7 +111,7 @@ def test_selection_cycle_includes_unloaded_descendants_and_preserves_partial_bra
         'dataset_epoch': 'old', 'data_version': 1, 'selected_ids': []}).status_code == 409
 
 
-def test_members_are_paged_deduplicated_and_filtered_by_raw_facts(organization_client):
+def test_members_are_paged_deduplicated_and_filtered_by_display_status(organization_client):
     client, sessions = organization_client
     with sessions.begin() as db:
         for index in range(45):
@@ -141,10 +145,10 @@ def test_members_are_paged_deduplicated_and_filtered_by_raw_facts(organization_c
     assert found(keyword='000000')['data'] == []
     assert found(keyword='u00')['data'][0]['user_id'] == 'u00'
     assert found(keyword='试成员')['meta']['total_count'] == 45
-    assert found(account_status='activated')['meta']['total_count'] == 1
+    assert found(account_status='activated')['meta']['total_count'] == 0
     assert found(account_status='frozen')['meta']['total_count'] == 1
     assert found(account_status='unactivated')['meta']['total_count'] == 1
-    assert found(account_status='unknown')['meta']['total_count'] == 44
+    assert found(account_status='unknown')['meta']['total_count'] == 43
     assert found(include_descendants=False)['meta']['total_count'] == 45
     assert first['meta']['members_limited'] is True
     assert first['meta']['include_descendants'] is False
@@ -185,7 +189,7 @@ def test_account_badges_follow_member_scope_without_search_or_status_filter(orga
     direct = read()['meta']['account_status_counts']
     assert direct == dict(activated=1, unactivated=0, frozen=0, unjoin=0, unknown=0)
     complete = read(include_descendants=True)['meta']['account_status_counts']
-    assert complete == dict(activated=1, unactivated=1, frozen=1, unjoin=1, unknown=1)
+    assert complete == dict(activated=1, unactivated=0, frozen=1, unjoin=0, unknown=0)
     assert read(include_descendants=True, account_status='activated', keyword='不存在')['meta']['account_status_counts'] == complete
     # 普通搜索仍能找到下级；数标保持下拉框所选的直属范围。
     searched = read(keyword='下级')
@@ -203,7 +207,8 @@ def test_panel_view_matches_global_summary_includes_history_and_pages(organizati
             identifier = f'panel{index:02}'
             db.add(Employee(id=identifier, feishu_user_id=identifier, name=f'状态人员{index}',
                             status='inactive' if index % 2 else 'active',
-                            is_activated=False, is_unjoin=True, is_resigned=True))
+                            is_activated=None if view_status == 'unjoin' else False,
+                            is_unjoin=True, is_resigned=view_status == 'resigned'))
         db.add(Employee(id='unknown', feishu_user_id='unknown', name='未知'))
     params = dict(department_id='0', dataset_epoch='e', data_version=1, view_status=view_status)
     summary = client.get('/admin/api/organization/summary', params=params).json()['data']
