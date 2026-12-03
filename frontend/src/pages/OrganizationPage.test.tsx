@@ -8,7 +8,7 @@ const department = { id: 'a', parent_id: '0', name: '总部', path: ['组织', '
 const envelope = (data: unknown, meta = {}) => Response.json({ data, meta: { dataset_epoch: 'e', data_version: 1, next_cursor: null, ...meta } });
 beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => vi.unstubAllGlobals());
-it('在部门树和统计返回前保留表头，并只在人员查询成功后显示空态和人数', async () => {
+it('在部门树和统计返回前保留表头，并只在成员查询成功后显示空态和人数', async () => {
   let finishTree!: (response: Response) => void;
   let finishSummary!: (response: Response) => void;
   vi.stubGlobal('fetch', (url: string) => {
@@ -18,11 +18,11 @@ it('在部门树和统计返回前保留表头，并只在人员查询成功后�
   });
   render(<App><MemoryRouter><OrganizationPage /></MemoryRouter></App>);
   expect(screen.getByRole('columnheader', { name: '姓名' })).toBeTruthy();
-  expect(screen.getByRole('cell', { name: '正在加载人员' })).toBeTruthy();
+  expect(screen.getByRole('cell', { name: '正在加载成员' })).toBeTruthy();
   expect(screen.queryByText('暂无数据')).toBeNull();
   expect(screen.queryByText('共0人')).toBeNull();
   await act(async () => finishTree(envelope([department])));
-  expect(screen.getByRole('cell', { name: '正在加载人员' })).toBeTruthy();
+  expect(screen.getByRole('cell', { name: '正在加载成员' })).toBeTruthy();
   await act(async () => finishSummary(envelope({ department_id: '0', member_count: 0 })));
   expect(await screen.findByText('暂无数据')).toBeTruthy();
   expect(screen.getByText('共0人')).toBeTruthy();
@@ -89,7 +89,7 @@ it('搜索展开匹配部门及其祖先，清空后恢复原展开状态', asyn
   expect(screen.getByRole('img', { name: '展开总部' })).toBeTruthy();
 }, 120000);
 
-it('人员跨三批滚动续载，切换条件忽略旧响应并重置列表', async () => {
+it('成员跨三批滚动续载，切换条件忽略旧响应并重置列表', async () => {
   const employeeUrls: string[] = [];
   let finishOld: ((response: Response) => void) | undefined;
   const employees = Array.from({ length: 45 }, (_, index) => ({ id: `u${index}`, user_id: `u${index}`, name: `成员${index}`, status: 'active', primary_store_status: 'unknown' }));
@@ -112,7 +112,7 @@ it('人员跨三批滚动续载，切换条件忽略旧响应并重置列表', a
   await userEvent.click(await screen.findByText('总部'));
   await screen.findByText('共45人');
   await screen.findByText('成员19');
-  const tableBody = screen.getByRole('region', { name: '部门人员列表' }).querySelector('.ant-table-body')!;
+  const tableBody = screen.getByRole('region', { name: '部门成员列表' }).querySelector('.ant-table-body')!;
   fireEvent.scroll(tableBody);
   await screen.findByText('成员39');
   fireEvent.scroll(tableBody);
@@ -131,7 +131,7 @@ it('人员跨三批滚动续载，切换条件忽略旧响应并重置列表', a
 }, 120000);
 
 
-it('20人默认全部成员，切换直属与人员搜索不改变固定部门统计', async () => {
+it('20人默认全部成员，切换直属与成员搜索不改变固定部门统计', async () => {
   const urls: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
     urls.push(url);
@@ -170,7 +170,7 @@ it('超过20人禁用全部成员并在下拉框上方提示，列表包含全�
   await screen.findByText('13800000000');
   expect(screen.queryByRole('tooltip')).toBeNull();
   expect(urls.filter(url => url.includes('/employees')).every(url => url.includes('include_descendants=false'))).toBe(true);
-  for (const label of ['姓名', '账号状态', '手机号码', '直属上级', '部门', '人员类型', '职务', '门店属性', '权限角色', '操作']) expect(screen.getByRole('columnheader', { name: label })).toBeTruthy();
+  for (const label of ['姓名', '账号状态', '手机号码', '直属上级', '部门', '成员类型', '职务', '门店属性', '权限角色', '操作']) expect(screen.getByRole('columnheader', { name: label })).toBeTruthy();
   expect(screen.getByText('工程师')).toBeTruthy();
   expect(screen.getByText('测试上级')).toBeTruthy();
   await userEvent.click(screen.getByRole('combobox', { name: '展示成员' }));
@@ -219,7 +219,7 @@ it('部门下拉数标按成员范围更新，面板始终显示全组织汇总'
 
 it('面板状态查看锁定筛选，20人滚动加载、状态内搜索，再次点击恢复本组织', async () => {
   const urls: string[] = [];
-  const employees = Array.from({ length: 45 }, (_, i) => ({ id: `p${i}`, name: `面板人员${i}`, status: 'inactive' }));
+  const employees = Array.from({ length: 45 }, (_, i) => ({ id: `p${i}`, name: `面板成员${i}`, status: 'inactive' }));
   let finishOld: ((response: Response) => void) | undefined;
   vi.stubGlobal('fetch', async (url: string) => {
     urls.push(url);
@@ -240,11 +240,11 @@ it('面板状态查看锁定筛选，20人滚动加载、状态内搜索，再�
   });
   render(<App><MemoryRouter><OrganizationPage /></MemoryRouter></App>);
   await userEvent.click(await screen.findByText('总部'));
-  const view = screen.getByRole('button', { name: '查看未激活人员' });
+  const view = screen.getByRole('button', { name: '查看未激活成员' });
   await userEvent.hover(view);
-  expect((await screen.findByRole('tooltip')).textContent).toBe('查看全组织未激活人员');
+  expect((await screen.findByRole('tooltip')).textContent).toBe('查看全组织未激活成员');
   await userEvent.click(view);
-  await screen.findByText('面板人员19');
+  await screen.findByText('面板成员19');
   expect(screen.getByRole('heading', { name: '未激活' })).toBeTruthy();
   expect(screen.getByText('共45人')).toBeTruthy();
   expect(view.getAttribute('aria-pressed')).toBe('true');
@@ -252,24 +252,24 @@ it('面板状态查看锁定筛选，20人滚动加载、状态内搜索，再�
   expect((screen.getByRole('combobox', { name: '账号状态' }) as HTMLInputElement).disabled).toBe(true);
   expect((screen.getByRole('combobox', { name: '展示成员' }) as HTMLInputElement).disabled).toBe(true);
   expect(urls.filter(url => url.includes('/employees')).at(-1)).toContain('department_id=0');
-  const body = screen.getByRole('region', { name: '部门人员列表' }).querySelector('.ant-table-body')!;
-  fireEvent.scroll(body); await screen.findByText('面板人员39');
-  fireEvent.scroll(body); await screen.findByText('面板人员44');
+  const body = screen.getByRole('region', { name: '部门成员列表' }).querySelector('.ant-table-body')!;
+  fireEvent.scroll(body); await screen.findByText('面板成员39');
+  fireEvent.scroll(body); await screen.findByText('面板成员44');
   const input = screen.getByPlaceholderText('搜索姓名、完整手机号或user_id');
   fireEvent.change(input, { target: { value: '查找' } });
   await screen.findByText('共1人');
-  expect(screen.queryByText('面板人员19')).toBeNull();
+  expect(screen.queryByText('面板成员19')).toBeNull();
   expect(urls.filter(url => url.includes('/employees')).at(-1)).toContain('view_status=unactivated');
   fireEvent.change(input, { target: { value: '迟到' } });
   await waitFor(() => expect(finishOld).toBeTruthy());
-  await userEvent.click(screen.getByRole('button', { name: '查看未加入人员' }));
+  await userEvent.click(screen.getByRole('button', { name: '查看未加入成员' }));
   await screen.findByRole('heading', { name: '未加入' });
   await act(async () => { finishOld!(envelope([employees[44]], { total_count: 45, next_cursor: '20' })); });
-  expect(screen.queryByText('面板人员44')).toBeNull();
-  await userEvent.click(screen.getByRole('button', { name: '查看已离职人员' }));
+  expect(screen.queryByText('面板成员44')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: '查看已离职成员' }));
   await screen.findByRole('heading', { name: '已离职' });
   expect(screen.getByText('共0人')).toBeTruthy();
-  await userEvent.click(screen.getByRole('button', { name: '查看已离职人员' }));
+  await userEvent.click(screen.getByRole('button', { name: '查看已离职成员' }));
   await screen.findByRole('heading', { name: '本组织' });
   expect((screen.getByRole('combobox', { name: '账号状态' }) as HTMLInputElement).disabled).toBe(false);
   expect((screen.getByRole('combobox', { name: '展示成员' }) as HTMLInputElement).disabled).toBe(false);

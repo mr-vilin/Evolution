@@ -115,7 +115,7 @@ export function OrganizationPage() {
     ? retry : summary.error ? summary.reload : people.retry;
   const emptyContent = peopleError
     ? <Alert type="error" showIcon title={peopleError.message} action={<Button onClick={retryPeople}>重试</Button>} />
-    : people.loading || people.total === undefined ? <span role="status">正在加载人员</span> : '暂无数据';
+    : people.loading || people.total === undefined ? <span role="status">正在加载成员</span> : '暂无数据';
   const byId = new Map(visible.map(row => [row.id, row]));
   const nodes = new Map<string, DataNode>();
   for (const department of [ROOT, ...visible.filter(row => row.id !== '0')]) {
@@ -199,8 +199,8 @@ export function OrganizationPage() {
               const chosen = Boolean(view && statusView === view.value);
               return <div className={`org-stat-cell${chosen ? ' org-stat-selected' : ''}`} key={key}
                 style={chosen ? { background: token.colorSuccessBg, boxShadow: `inset 0 0 0 1px ${token.colorSuccessBorder}` } : undefined}>
-                <Statistic title={<span className="org-stat-title">{title}{view && <Tooltip title={chosen ? '恢复本组织默认列表' : `查看全组织${title}人员`}>
-                  <Button type="text" size="small" aria-label={`查看${title}人员`} aria-pressed={chosen} disabled={!companyStats || !!companySummary.error}
+                <Statistic title={<span className="org-stat-title">{title}{view && <Tooltip title={chosen ? '恢复本组织默认列表' : `查看全组织${title}成员`}>
+                  <Button type="text" size="small" aria-label={`查看${title}成员`} aria-pressed={chosen} disabled={!companyStats || !!companySummary.error}
                     style={{ color: chosen ? token.colorSuccessText : token.colorTextTertiary }} icon={<EyeOutlined />} onClick={() => toggleStatusView(view.value)} />
                 </Tooltip>}</span>} value={companyStats?.[key] ?? '—'} loading={companySummary.loading}
                   styles={{ content: { fontSize: token.fontSizeHeading3, color: chosen ? token.colorSuccessText : undefined } }} />
@@ -238,18 +238,18 @@ export function OrganizationPage() {
                 onChange={value => setMemberChoice({ departmentId: selected, descendants: value === 'all' })} options={[
                   { label: '部门直属成员', value: 'direct' }, { label: '部门全部成员', value: 'all', disabled: membersLimited }]} />
               </span></Tooltip>
-              <Tooltip title="刷新人员列表" trigger={['hover', 'focus']}>
-                <Button aria-label="刷新人员列表" icon={<ReloadOutlined />} disabled={!people.path || people.loading} onClick={people.refresh} />
+              <Tooltip title="刷新成员列表" trigger={['hover', 'focus']}>
+                <Button aria-label="刷新成员列表" icon={<ReloadOutlined />} disabled={!people.path || people.loading} onClick={people.refresh} />
               </Tooltip>
             </div>
-            <Input.Search className="org-member-search" aria-label="搜索人员" allowClear placeholder="搜索姓名、完整手机号或user_id" value={keyword} onChange={event => setKeyword(event.target.value)} />
+            <Input.Search className="org-member-search" aria-label="搜索成员" allowClear placeholder="搜索姓名、完整手机号或user_id" value={keyword} onChange={event => setKeyword(event.target.value)} />
           </div>
           {people.data.length > 0 && (people.loading || people.error || people.cursor) && <div className="org-people-feedback">
-            {people.loading && <Typography.Text role="status">正在加载人员</Typography.Text>}
+            {people.loading && <Typography.Text role="status">正在加载成员</Typography.Text>}
             {people.error && <Alert type="error" showIcon title={people.error.message} action={<Button onClick={people.error.code === 'DATASET_CHANGED' ? retry : people.retry}>重试</Button>} />}
-            {!people.loading && !people.error && people.cursor && <Button size="small" onClick={() => void people.more()}>加载更多人员</Button>}
+            {!people.loading && !people.error && people.cursor && <Button size="small" onClick={() => void people.more()}>加载更多成员</Button>}
           </div>}
-          <div ref={table} className="org-people-scroll" role="region" aria-label="部门人员列表" tabIndex={0}>
+          <div ref={table} className="org-people-scroll" role="region" aria-label="部门成员列表" tabIndex={0}>
             <ResourceTable<Employee> rowKey="id" dataSource={people.data} locale={{ emptyText: emptyContent }} pagination={false} rowHoverable={false}
               tableLayout="fixed" columnsState={{ value: { actions: { fixed: fixActions ? 'right' : undefined } } }}
               scroll={{ x: nameWidth + 1336 + actionWidth, y: bodyHeight }} onScroll={event => {
@@ -261,7 +261,7 @@ export function OrganizationPage() {
               { key: 'mobile', title: '手机号码', width: 180, render: (_, row) => <EmployeeMobile value={contactLabel(row, 'mobile')} /> },
               { key: 'leader', title: '直属上级', width: 180, render: (_, row) => <EmployeeIdentity name={row.leader_name ?? row.leader_user_id} avatar={row.leader_avatar_url} /> },
               { key: 'departments', title: '部门', width: 216, render: (_, row) => <EmployeeDepartments employee={row} /> },
-              { key: 'employee-type', title: '人员类型', width: 140, render: (_, row) => <EmployeeValue value={row.employee_type_name || row.employee_type_id} /> },
+              { key: 'employee-type', title: '成员类型', width: 140, render: (_, row) => <EmployeeValue value={row.employee_type_name || row.employee_type_id} /> },
               { key: 'job-title', title: '职务', width: 140, render: (_, row) => <EmployeeValue value={row.job_title} /> },
               { key: 'store-attribute', title: '门店属性', width: 160, render: (_, row) => <EmployeeValue value={row.store_attribute_name || row.store_attribute_id} /> },
               { key: 'permission-role', title: '权限角色', width: 160, render: (_, row) => <EmployeeValue value={row.permission_role_name || row.permission_role_id} /> },

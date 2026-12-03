@@ -5,6 +5,7 @@ from sqlalchemy import or_, select
 
 from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, EventInbox, LoginIdentity, SyncJob
 from app.directory.mobile_visibility import protect_employee_history
+from app.admin.change_labels import field_labels
 from app.web import utc_datetime
 
 
@@ -99,7 +100,7 @@ def _department_change(logs, snapshots, departments, fields):
     before, after = display(previous, primary_before), display(latest, primary_after)
     if before == after:
         return None
-    return {'field': 'departments', 'label': '部门', 'before': before, 'after': after}
+    return {'field': 'departments', 'before': before, 'after': after}
 
 
 def _business_fields(logs):
@@ -144,10 +145,7 @@ def _record(logs, object_type, jobs, names, departments, executors, snapshots):
     differences = []
     for field, (before, after) in sorted(fields.items()):
         item = {'field': field, 'before': before, 'after': after}
-        if field.startswith('membership:'):
-            department_id = field.split(':', 1)[1]
-            item['label'] = '部门归属 · ' + departments.get(department_id, department_id)
-        elif field in {'parent_id', 'primary_department_id'}:
+        if field in {'parent_id', 'primary_department_id'}:
             item.update(before=departments.get(before, before), after=departments.get(after, after))
         differences.append(item)
     if not differences and not created:
@@ -184,24 +182,40 @@ def _record(logs, object_type, jobs, names, departments, executors, snapshots):
     }
 
 
-def _attach_department_leaders(db, records):
-    changes = [(record, change) for record in records for change in record['changes']
-               if change['field'] == 'leader_user_id']
-    identifiers = {change[side] for _, change in changes for side in ('before', 'after')
-                   if isinstance(change[side], str) and change[side]}
+def _present_changes(db, records, object_type):
+    if not records:
+        return
+    labels = field_labels(db, object_type)
+    identifiers = set()
+    for record in records:
+        for change in record['changes'] + ([record['department_change']] if record['department_change'] else []):
+            field = change['field']
+            change['label'] = labels.get(field, field)
+            for side in ('before', 'after'):
+                value = change[side]
+                if field == 'leader_user_id' and isinstance(value, str):
+                    identifiers.add(value)
+                elif field == 'leaders' and isinstance(value, list):
+                    identifiers.update(item['user_id'] for item in value if isinstance(item, dict)
+                                       and isinstance(item.get('user_id'), str))
     if not identifiers:
         return
-    people = db.execute(select(Employee.id, Employee.feishu_user_id, Employee.name, Employee.avatar_url).where(
+    rows = db.execute(select(Employee.id, Employee.feishu_user_id, Employee.name, Employee.avatar_url).where(
         (Employee.id.in_(identifiers)) | (Employee.feishu_user_id.in_(identifiers))
     )).all()
-    summaries = {person.feishu_user_id: {'name': person.name, 'avatar_url': person.avatar_url} for person in people}
-    summaries.update({person.id: {'name': person.name, 'avatar_url': person.avatar_url} for person in people})
-    for record, change in changes:
-        for side in ('before', 'after'):
-            identifier = change[side]
-            if isinstance(identifier, str) and identifier in summaries:
-                person = summaries[identifier]
-                change[side + '_person'] = person
+    summaries = {row.id: {'name': row.name, 'avatar_url': row.avatar_url} for row in rows}
+    summaries.update({row.feishu_user_id: {'name': row.name, 'avatar_url': row.avatar_url} for row in rows})
+    for record in records:
+        for change in record['changes']:
+            for side in ('before', 'after'):
+                value = change[side]
+                if change['field'] == 'leader_user_id' and isinstance(value, str) and value in summaries:
+                    change[side + '_person'] = summaries[value]
+                elif change['field'] == 'leaders' and isinstance(value, list):
+                    record.setdefault('leader_people', {}).update({
+                        item['user_id']: summaries[item['user_id']] for item in value
+                        if isinstance(item, dict) and isinstance(item.get('user_id'), str) and item['user_id'] in summaries
+                    })
 
 
 def organization_changes(db, *, object_type, object_id=None, event_id=None, record_id=None, keyword=None, source=None,
@@ -301,6 +315,5 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, reco
             EventInbox.payload['processing']['method'].as_string()).where(EventInbox.event_id.in_(event_ids))).all())
         for record in records:
             record['event_method'] = methods.get(record['event_id'])
-    if object_type == 'department':
-        _attach_department_leaders(db, records)
+    _present_changes(db, records, object_type)
     return {'data': result, 'meta': {'total': len(rows), 'page': page, 'page_size': page_size}}

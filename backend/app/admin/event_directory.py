@@ -4,6 +4,48 @@ from sqlalchemy import or_, select
 from app.persistence.models import Department, Employee
 
 
+def _department_memberships(obj):
+    if not isinstance(obj, dict):
+        return None
+
+    orders = obj.get('orders')
+    primary_flags = {}
+    if isinstance(orders, list):
+        for item in orders:
+            identifier = item.get('department_id') if isinstance(item, dict) else None
+            if isinstance(identifier, str) and identifier:
+                primary_flags[identifier] = primary_flags.get(identifier, False) or item.get('is_primary_dept') is True
+
+    ids = obj.get('department_ids')
+    if isinstance(ids, list) and all(isinstance(identifier, str) and identifier for identifier in ids):
+        return {identifier: primary_flags.get(identifier, False) for identifier in ids}
+    if primary_flags or orders == []:
+        return primary_flags
+    return None
+
+
+def _department_change(db, event_type, body):
+    created = event_type == 'contact.user.created_v3'
+    before = None if created else _department_memberships(body.get('old_object'))
+    after = _department_memberships(body.get('object'))
+    if before == after or (before is None and (not created or not after)):
+        return None
+
+    identifiers = (before or {}).keys() | (after or {}).keys()
+    if not identifiers:
+        return None
+    names = {identifier: name for identifier, name in db.execute(
+        select(Department.feishu_department_id, Department.name).where(Department.feishu_department_id.in_(identifiers))
+    ) if identifier in identifiers}
+
+    def display(memberships):
+        items = [{'id': identifier, 'name': names.get(identifier, identifier), 'primary': primary}
+                 for identifier, primary in (memberships or {}).items()]
+        return sorted(items, key=lambda item: (not item['primary'], item['name'], item['id']))
+
+    return {'before': display(before), 'after': display(after)}
+
+
 def event_directory(db, event):
     user_ids, open_ids = set(), set()
 
@@ -26,6 +68,7 @@ def event_directory(db, event):
         add(user_ids, obj.get('user_id'))
         add(open_ids, obj.get('open_id'))
         add(open_ids, obj.get('leader_user_id'))
+        add(user_ids, obj.get('leader_user_id'))
         for field in ('leaders', 'department_hrbps', 'dotted_line_leader_user_ids'):
             entries = obj.get(field)
             if not isinstance(entries, list):
@@ -47,6 +90,7 @@ def event_directory(db, event):
                 people['user_id'][user_id] = person
             if open_id in open_ids:
                 people['open_id'][open_id] = person
-    subject = people['user_id'].get(event.object_id, {}) if event.event_type.startswith('contact.user.') else {}
+    is_member = event.event_type.startswith('contact.user.')
+    subject = people['user_id'].get(event.object_id, {}) if is_member else {}
     return {'object_name': subject.get('name') or department_name, 'object_avatar_url': subject.get('avatar_url'),
-            'people': people}
+            'people': people, 'department_change': _department_change(db, event.event_type, body) if is_member else None}

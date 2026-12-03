@@ -12,11 +12,13 @@ from app.stores.service import StoreAdminService
 from app.directory.mobile_visibility import employees_without_visible_mobile, hide_mobile, protect_employee_history
 from app.web import utc_datetime
 from app.config import get_settings
+from app.admin.change_labels import field_labels, router as change_labels_router
 from app.admin.organization import router as organization_router
 
 
 router = APIRouter(prefix="/admin/api")
 router.include_router(organization_router)
+router.include_router(change_labels_router)
 
 
 class SyncJobCreate(BaseModel):
@@ -553,7 +555,9 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
                          for side in ('object', 'old_object'))
             if hidden or employees_without_visible_mobile(db, [row.object_id]):
                 detail = hide_mobile(detail)
-        return {'data': {**_event_summary(row), **detail, **event_directory(db, row)}, 'meta': {}}
+        object_type = {'user': 'employee', 'department': 'department'}.get(row.event_type.split('.')[1]) if row.event_type.startswith('contact.') else None
+        labels = field_labels(db, object_type) if object_type else {}
+        return {'data': {**_event_summary(row), **detail, **event_directory(db, row), 'field_labels': labels}, 'meta': {}}
 
 
 @router.post('/sync/events/{event_id}/retry',status_code=202)

@@ -1,10 +1,10 @@
 import { examplePages } from './examples';
-// 菜单与业务地址共用一份声明；人员详情归属于组织架构。
+// 菜单与业务地址共用一份声明；成员详情归属于组织架构。
 export default [
   { path: '/initialize', layout: false, component: './InitializationPage', hideInMenu: true },
   { path: '/', redirect: '/organization' },
   { path: '/organization', name: '组织架构', icon: 'ApartmentOutlined', component: './OrganizationPage' },
-  { path: '/employees/:id', name: '人员详情', component: './EmployeePage', hideInMenu: true, parentKeys: ['/organization-management', '/organization'] },
+  { path: '/employees/:id', name: '成员详情', component: './EmployeePage', hideInMenu: true, parentKeys: ['/organization-management', '/organization'] },
   { path: '/sync', name: '组织同步', icon: 'SyncOutlined', component: './SyncPage' },
   { path: '/sync/jobs/:id', name: '同步任务详情', component: './SyncJobPage', hideInMenu: true, parentKeys: ['/organization-management', '/sync'] },
   { path: '/feishu-events', name: '飞书事件', icon: 'BellOutlined', component: './FeishuEventsPage' },

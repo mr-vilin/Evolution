@@ -17,20 +17,20 @@ const record = {
   source: 'event', action: 'update', event_id: 'e1', event_method: 'detail',
   committed_at: '2026-11-27T01:00:00Z',
   changes: [
-    { field: 'job_title', before: '专员', after: '主管' },
-    { field: 'email', before: 'old@example.test', after: null },
+    { field: 'job_title', label: '职位', before: '专员', after: '主管' },
+    { field: 'email', label: '电子邮箱', before: 'old@example.test', after: null },
     { field: 'avatar_url', before: null, after: 'https://example.test/' + 'a'.repeat(360) },
     { field: 'permission_role_id', before: 'role-old', after: 'role-new' },
     { field: 'employee_type_id', before: 'type-a', after: 'type-b' },
-    { field: 'employee_type_name', before: '正式', after: '兼职' },
+    { field: 'employee_type_name', label: '员工类型', before: '正式', after: '兼职' },
     { field: 'is_virtual_root', before: false, after: true },
-    { field: 'permission_role_name', before: '店员', after: '店长' },
+    { field: 'permission_role_name', label: '权限角色', before: '店员', after: '店长' },
     { field: 'primary_department_id', before: '原门店', after: '新门店' },
     { field: 'membership:d1', before: '主部门', after: null },
     { field: 'name', before: '测试员工', after: '测试员工' },
   ],
   actor: '测试执行人', actor_is_user: true, actor_avatar_url: 'https://example.test/avatar.png',
-  department_change: { field: 'departments', before: [
+  department_change: { field: 'departments', label: '部门', before: [
     { id: 'd1', name: '原门店', primary: true }, { id: 'd2', name: '其他门店', primary: false },
   ], after: [{ id: 'd3', name: '新门店', primary: true }] },
   raw_records: [{ id: 1, object_type: 'employee', before: { name: '测试员工', job_title: '专员' }, after: { name: '测试员工', job_title: '主管' } }],
@@ -63,7 +63,7 @@ it('默认员工，按固定中文来源和操作筛选，部门单独查询', a
   const urls = setup();
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   expect(await screen.findByText('测试员工')).toBeTruthy();
-  expect(screen.getByText('人员')).toBeTruthy();
+  expect(screen.getByText('成员')).toBeTruthy();
   expect(urls.some(url => url.includes('object_type=employee'))).toBe(true);
   await user.click(screen.getByRole('combobox', { name: '变更来源' }));
   await user.click(screen.getByText('全量校准任务', { selector: '.ant-select-item-option-content' }));
@@ -131,7 +131,7 @@ it('支持原始记录 JSON 对比和完整 JSON 复制', async () => {
   const modal = title?.closest('.ant-modal');
   expect(modal?.querySelector('.raw-change-summary')?.textContent)
     .toBe('测试员工·飞书订阅事件·2026-11-27 09:00:00');
-  expect(screen.getByRole('tab', { name: /人员信息\s*1/ }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('tab', { name: /成员信息\s*1/ }).getAttribute('aria-selected')).toBe('true');
   fireEvent.click(modal!.querySelector('[aria-label="复制变更前 JSON"]')!);
   expect(clipboard).toHaveBeenCalledWith(JSON.stringify(record.raw_records[0].before, null, 2));
   fireEvent.click(modal!.querySelector('[aria-label="复制变更后 JSON"]')!);
@@ -155,7 +155,7 @@ it('多个原始记录按各自 ID 切换标签页，显示并复制当前记录
   await screen.findByText('测试员工');
   fireEvent.click(screen.getByRole('button', { name: '原始记录' }));
   const dialog = within(screen.getByRole('dialog'));
-  const employeeTab = dialog.getByRole('tab', { name: /人员信息\s*1/ });
+  const employeeTab = dialog.getByRole('tab', { name: /成员信息\s*1/ });
   const membershipTab = dialog.getByRole('tab', { name: /部门归属\s*1130/ });
   expect(employeeTab.getAttribute('aria-selected')).toBe('true');
   expect(dialog.getAllByRole('table', { name: '原始 JSON 对比' })).toHaveLength(1);
@@ -237,7 +237,7 @@ it('按对象查看使用主子表、共享差异和原始记录，独立历史�
   expect(await screen.findByText('记录总数', { selector: 'th' })).toBeTruthy();
 });
 
-it('部门负责人使用人员头像和姓名，无法解析时显示原始 ID', async () => {
+it('部门负责人使用成员头像和姓名，无法解析时显示原始 ID', async () => {
   setup('/logs?object_type=department');
   expect(await screen.findByText('运营部')).toBeTruthy();
   fireEvent.click(document.querySelector('.ant-table-row-expand-icon-collapsed')!);

@@ -151,7 +151,7 @@ function SyncJobDetailPage({ id }: { id?: string }) {
       {(job.error_code || (job.failure_count ?? 0) > 0) && <Alert className="block-gap" showIcon type="warning" title={job.status === 'failed' ? '任务未全部完成，已入库的批次保留' : '存在异常对象，请检查处理结果'} description={job.error_detail || job.error_code || `有 ${job.failure_count} 个对象待核验`} />}
     </>}</ResourceState>
       <div className="sync-section sync-results">
-        <AdaptiveTableCard<SyncJobDetail> atPageEnd title="同步结果" rowKey={row => String(row.id ?? row.object_type + ':' + row.object_id)}
+        <AdaptiveTableCard<SyncJobDetail> atPageEnd narrowLeftWidth={280} title="同步结果" rowKey={row => String(row.id ?? row.object_type + ':' + row.object_id)}
           dataSource={results.data ?? []} showTable={!results.error}
           loading={results.loading || (!results.data && !results.error)}
           pagination={{ current: actualPage, pageSize: PAGE_SIZE, total, onChange: changePage, showSizeChanger: false }}
@@ -166,9 +166,10 @@ function SyncJobDetailPage({ id }: { id?: string }) {
               </div>),
           }}
           scroll={{ x: 960 }} columns={[
-            { key: 'name', title: '对象名称', fixed: 'left', width: 180, render: (_, row) => <Space size={4}>
-              {row.object_type === 'employee' ? <EmployeeIdentity name={row.object_name || row.object_id} avatar={row.avatar_url} /> : row.object_name || row.object_id}
-              <CopyValue label="对象 ID" value={row.object_id} /></Space> },
+            { key: 'name', title: '对象名称', fixed: 'left', width: 280, render: (_, row) => <div className="event-object-cell">
+              {row.object_type === 'employee' ? <EmployeeIdentity name={row.object_name || row.object_id} avatar={row.avatar_url} /> : <Tooltip title={row.object_name || row.object_id} trigger={['hover', 'focus']}>
+                <span className="event-object-name" tabIndex={0}>{row.object_name || row.object_id}</span></Tooltip>}
+              <CopyValue label="对象 ID" value={row.object_id} /></div> },
             { key: 'change', title: '变更类型', width: 110, render: (_, row) => row.change_type
               ? <Tag variant="filled" color={changeColors[row.change_type]}>{changeTypes[row.change_type]}</Tag> : '—' },
             { key: 'status', title: '处理结果', width: 120, render: (_, row) => {

@@ -1,9 +1,10 @@
-import { Avatar, Space, Table, Tag } from 'antd';
+import { leaderList } from './ChangePeople';
+import { Avatar, Table } from 'antd';
 import { UserOutlined } from '@ant-design/icons';
+import { ChangeDepartments, type DepartmentItem } from './ChangeDepartments';
 import { EmployeeIdentity } from './EmployeeIdentity';
 import type { RawRecord } from './RawChangeDiff';
 
-interface DepartmentItem { id: string; name: string; primary: boolean }
 interface PersonSummary { name: string; avatar_url?: string | null }
 interface Difference {
   field: string; label?: string; before: unknown; after: unknown;
@@ -21,21 +22,11 @@ export interface OrganizationChange {
   job_id?: string;
   event_id?: string;
   committed_at: string;
+  leader_people?: Record<string, PersonSummary>;
   changes: Difference[];
   department_change?: Difference | null;
   raw_records?: RawRecord[];
 }
-
-const fieldNames: Record<string, string> = {
-  name: '名称', parent_id: '上级部门', leader_user_id: '负责人', status: '状态',
-  primary_department_id: '主部门', departments: '部门', job_title: '职位', employee_no: '员工编号',
-  email: '电子邮箱', mobile: '手机号', avatar_url: '头像', join_time: '入职时间',
-  employee_type_name: '员工类型',
-  permission_role_name: '权限角色', store_attribute_id: '门店属性 ID', store_attribute_name: '门店属性',
-  is_frozen: '账号冻结', is_resigned: '离职状态', is_activated: '账号激活', is_exited: '退出企业',
-  is_unjoin: '未加入', feishu_user_id: '飞书用户 ID', feishu_department_id: '飞书部门 ID',
-  open_id: '飞书开放 ID', is_root: '组织根节点',
-};
 
 function displayValue(field: string, value: unknown): string {
   if (value === null || value === undefined || value === '') return '-';
@@ -43,15 +34,6 @@ function displayValue(field: string, value: unknown): string {
   if (typeof value === 'boolean') return value ? '是' : '否';
   if (Array.isArray(value)) return value.map(item => displayValue(field, item)).join('、');
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
-}
-
-function departmentValue(value: unknown, accent: boolean) {
-  const departments = (value ?? []) as DepartmentItem[];
-  if (!departments.length) return <span style={accent ? { color: 'var(--app-accent)' } : undefined}>-</span>;
-  return <Space size={[8, 4]} separator={<span aria-hidden="true">/</span>} wrap>{departments.map(department => <Space key={department.id} size={4}>
-    <span style={accent ? { color: 'var(--app-accent)' } : undefined}>{department.name}</span>
-    {department.primary && <Tag variant="filled" style={accent ? { color: 'var(--app-primary)' } : undefined}>主部门</Tag>}
-  </Space>)}</Space>;
 }
 
 export function ChangeDetails({ record }: { record: OrganizationChange }) {
@@ -62,7 +44,8 @@ export function ChangeDetails({ record }: { record: OrganizationChange }) {
     && JSON.stringify(change.before) !== JSON.stringify(change.after));
   function value(difference: Difference, side: 'before' | 'after') {
     const current = difference[side];
-    if (difference.field === 'departments') return departmentValue(current, side === 'after');
+    if (difference.field === 'leaders') return leaderList(current, { user_id: record.leader_people ?? {}, open_id: {} });
+    if (difference.field === 'departments') return <ChangeDepartments departments={(current ?? []) as DepartmentItem[]} accent={side === 'after'} />;
     if (difference.field === 'avatar_url' && typeof current === 'string' && current.trim()) {
       return <Avatar size={24} src={current} icon={<UserOutlined />} alt={side === 'before' ? '变更前头像' : '变更后头像'} />;
     }
@@ -81,7 +64,7 @@ export function ChangeDetails({ record }: { record: OrganizationChange }) {
   return <Table<Difference> className="change-detail-table" size="small" rowKey="field" pagination={false}
     dataSource={changes} tableLayout="fixed" scroll={{ x: fieldWidth + valueWidth * 2 }}
     columns={[
-      { title: '变更字段', width: fieldWidth, render: (_, difference) => difference.label ?? fieldNames[difference.field] ?? difference.field },
+      { title: '变更字段', width: fieldWidth, render: (_, difference) => difference.label ?? difference.field },
       { title: '变更前', width: valueWidth, render: (_, difference) => value(difference, 'before') },
       { title: '变更后', width: valueWidth, render: (_, difference) => value(difference, 'after') },
     ]} />;

@@ -1,12 +1,13 @@
 import { useEffect } from 'react';
 import { Space, Tag, Tooltip } from 'antd';
 import { useResource } from '../services/useResource';
+import type { DepartmentItem } from './ChangeDepartments';
 import { EventConnectionStatus, formatTableTime } from './SyncPresentation';
 
 export const eventTypes: Record<string, string> = {
-  'contact.user.created_v3': '人员新增',
-  'contact.user.updated_v3': '人员变更',
-  'contact.user.deleted_v3': '人员删除',
+  'contact.user.created_v3': '成员新增',
+  'contact.user.updated_v3': '成员变更',
+  'contact.user.deleted_v3': '成员删除',
   'contact.department.created_v3': '部门新增',
   'contact.department.updated_v3': '部门变更',
   'contact.department.deleted_v3': '部门删除',
@@ -34,7 +35,9 @@ export interface FeishuEvent {
 }
 
 export interface FeishuEventDetail extends FeishuEvent {
+  department_change?: { before: DepartmentItem[]; after: DepartmentItem[] } | null;
   people?: Record<'user_id' | 'open_id', Record<string, { name: string; avatar_url?: string | null }>>;
+  field_labels?: Record<string, string>;
   format_version?: number;
   changes?: { field: string; before?: unknown; after?: unknown }[];
   processing?: { method: string; committed_at?: string | null } | null;

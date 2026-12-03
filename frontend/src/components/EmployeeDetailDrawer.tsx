@@ -32,7 +32,7 @@ function EmployeeDetail({ employee }: { employee: Employee }) {
         {departments.length > 5 && <Button type="link" className="employee-show-more" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           {expanded ? '收起' : `查看更多（共 ${departments.length} 个）`}</Button>}
       </div> },
-      { key: 'type', label: '人员类型', children: <EmployeeValue value={employee.employee_type_name || employee.employee_type_id} /> },
+      { key: 'type', label: '成员类型', children: <EmployeeValue value={employee.employee_type_name || employee.employee_type_id} /> },
       { key: 'joined', label: '入职日期', children: <EmployeeValue value={contactLabel(employee, 'join_time')} /> },
       { key: 'job', label: '职务', children: <EmployeeValue value={employee.job_title} /> },
       { key: 'store', label: '门店属性', children: <EmployeeValue value={employee.store_attribute_name || employee.store_attribute_id} /> },

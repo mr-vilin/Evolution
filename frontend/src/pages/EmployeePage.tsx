@@ -14,7 +14,7 @@ export function EmployeePage() {
   const nav = useNavigate();
   const resource = useResource<Employee>(id ? `/admin/api/employees/${encodeURIComponent(id)}` : null);
   const employee = resource.data;
-  return <PageHeader title="人员详情" description="查看基本资料、解析状态、部门关系与全部门店归属。" extra={<Button icon={<ArrowLeftOutlined />} onClick={() => nav('/organization')}>返回组织</Button>}>
+  return <PageHeader title="成员详情" description="查看基本资料、解析状态、部门关系与全部门店归属。" extra={<Button icon={<ArrowLeftOutlined />} onClick={() => nav('/organization')}>返回组织</Button>}>
     <ResourceState {...resource}>{employee && <div className="employee-sections">
       <Card title="基本资料"><ProDescriptions title={employee.name} column={{ xs: 1, md: 2, xl: 3 }} dataSource={employee} columns={[
         { title: '员工 ID', render: () => employee.id },

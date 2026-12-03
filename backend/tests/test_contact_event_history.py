@@ -275,3 +275,49 @@ def test_detail_resolves_local_subjects_and_people_without_changing_payload(sess
     deliver(sessions, 'person', {}, {'user_id': 'u'}, 1000, kind='user')
     employee = detail(sessions, 'person')
     assert (employee['object_name'], employee['object_avatar_url']) == ('员工', person['avatar_url'])
+
+
+def test_member_event_department_change_resolves_names_and_preserves_payload(sessions):
+    from app.persistence.models import Department
+    with sessions.begin() as db:
+        db.add_all([
+            Department(id='local-a', feishu_department_id='od-a', name='A 门店'),
+            Department(id='local-z', feishu_department_id='od-z', name='Z 门店', status='inactive'),
+        ])
+
+    old = {
+        'department_ids': ['od-a', 'od-z'],
+        'orders': [{'department_id': 'od-a'}, {'department_id': 'od-z', 'is_primary_dept': True}],
+    }
+    new = {
+        'user_id': 'u',
+        'department_ids': ['od-z', 'od-a', 'od-unknown'],
+        'orders': [{'department_id': 'od-z'}, {'department_id': 'od-a', 'is_primary_dept': True}],
+    }
+    deliver(sessions, 'member-moved', old, new, 1000, kind='user')
+    event = detail(sessions, 'member-moved')
+    assert event['department_change'] == {
+        'before': [
+            {'id': 'od-z', 'name': 'Z 门店', 'primary': True},
+            {'id': 'od-a', 'name': 'A 门店', 'primary': False},
+        ],
+        'after': [
+            {'id': 'od-a', 'name': 'A 门店', 'primary': True},
+            {'id': 'od-z', 'name': 'Z 门店', 'primary': False},
+            {'id': 'od-unknown', 'name': 'od-unknown', 'primary': False},
+        ],
+    }
+    assert event['payload']['event'] == {'old_object': old, 'object': new}
+
+    deliver(sessions, 'member-sorted', old, {
+        'user_id': 'u', 'department_ids': ['od-z', 'od-a'],
+        'orders': [{**order, 'department_order': 2} for order in reversed(old['orders'])],
+    }, 2000, kind='user')
+    assert detail(sessions, 'member-sorted')['department_change'] is None
+
+    deliver(sessions, 'member-created', {}, {
+        'user_id': 'u', 'orders': [{'department_id': 'od-z', 'is_primary_dept': True}],
+    }, 3000, kind='user', action='created')
+    assert detail(sessions, 'member-created')['department_change'] == {
+        'before': [], 'after': [{'id': 'od-z', 'name': 'Z 门店', 'primary': True}],
+    }
