@@ -4,6 +4,8 @@ import { Button, DatePicker, Input, Select, Space, Tooltip } from 'antd';
 import type { TableProps } from 'antd';
 import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
+import { EventChanges } from '../components/EventChanges';
+import type { FeishuEventDetail } from '../components/FeishuEventPresentation';
 import { AdaptiveTableCard } from '../components/AdaptiveTableCard';
 import { EmployeeIdentity } from '../components/EmployeeIdentity';
 import { CopyValue } from '../components/CopyValue';
@@ -16,6 +18,11 @@ import { query } from '../services/http';
 import { useResource } from '../services/useResource';
 
 const pageSize = 20;
+
+function ExpandedEvent({ id }: { id: string }) {
+  const resource = useResource<FeishuEventDetail>('/admin/api/sync/events/' + encodeURIComponent(id));
+  return <ResourceState {...resource}>{resource.data && <EventChanges event={resource.data} />}</ResourceState>;
+}
 
 export default function FeishuEventsPage() {
   const navigate = useNavigate();
@@ -63,10 +70,11 @@ export default function FeishuEventsPage() {
   ];
   const showTable = !resource.error && Boolean(resource.data?.length);
   return <PageHeader className="sync-page sync-list-page" area="组织管理" title="飞书事件" description="查看已接收的飞书订阅事件及处理结果。">
-    <AdaptiveTableCard<FeishuEvent> title={objectType ? (objectType === 'employee' ? '人员事件历史' : '部门事件历史') + (objectId ? ' · ' + objectId : '') : '事件记录'} headerExtra={<FeishuEventConnectionStatus />}
+    <AdaptiveTableCard<FeishuEvent> title={objectType ? (objectType === 'employee' ? '成员事件历史' : '部门事件历史') + (objectId ? ' · ' + objectId : '') : '事件记录'} headerExtra={<FeishuEventConnectionStatus />}
       rowKey="event_id" dataSource={resource.data ?? []} showTable={showTable} columns={columns}
       pagination={{ current: page, pageSize, total, showSizeChanger: false, onChange: setPage }}
-      scroll={{ x: 936 }}
+      scroll={{ x: 984 }}
+      expandable={{ expandedRowRender: (row, _index, _indent, expanded) => expanded && <ExpandedEvent id={row.event_id} /> }}
       onChange={(_, __, sorter, extra) => {
         if (extra.action !== 'sort' || Array.isArray(sorter)) return;
         setSortOrder(sorter.order ?? null);

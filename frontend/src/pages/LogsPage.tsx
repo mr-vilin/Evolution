@@ -124,7 +124,7 @@ function LogsView({ objectType, objectId, eventId, recordId, initialView }: { ob
   };
   const toolbar = <div className="sync-toolbar">
     <Space size={8} wrap>
-      {!objectId && <Select aria-label="对象类型" value={type} style={{ width: 110 }} options={options({ employee: '人员', department: '部门' })}
+      {!objectId && <Select aria-label="对象类型" value={type} style={{ width: 110 }} options={options({ employee: '成员', department: '部门' })}
         onChange={value => { setType(value); setPage(1); setExpanded([]); setGroupExpanded([]); }} />}
       {currentView === 'all' && <>
         {!eventId && <Select aria-label="变更来源" allowClear placeholder="全部变更来源" style={{ width: 160 }} options={options(sources)} value={filters.source}

@@ -40,7 +40,7 @@ it('抽屉展示真实ID、上级头像和入职日期，部门超过5个可展�
   expect(within(drawer).getByText('正式员工').closest('.ant-tag')).toBeNull();
 });
 
-it('切换人员不展示前一个人的资料，读取失败可重试，关闭不再请求', async () => {
+it('切换成员不展示前一个人的资料，读取失败可重试，关闭不再请求', async () => {
   const fetcher = vi.fn(async (url: string) => url.endsWith('/internal') ? envelope(employee)
     : Response.json({ error: { message: '暂时不可用' } }, { status: 500 }));
   vi.stubGlobal('fetch', fetcher);

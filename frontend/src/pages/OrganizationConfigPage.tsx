@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from '@umijs/max';
 import { App, Button, Card, Descriptions, Form, InputNumber, Space, Switch, Tabs, TimePicker } from 'antd';
 import dayjs from 'dayjs';
+import { ChangeLabelSettings } from '../components/ChangeLabelSettings';
 import { EmployeeTypeSettings } from '../components/EmployeeTypeSettings';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
@@ -72,8 +73,9 @@ function EventMonitorSettings() {
 export default function OrganizationConfigPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') || 'employee-types';
-  return <PageHeader area="组织管理" title="配置中心" description="管理组织人员类型、每日核对和飞书事件连接。"><Card><Tabs activeKey={tab} onChange={value => setParams({ tab: value })} items={[
-    { key: 'employee-types', label: '人员类型', children: <EmployeeTypeSettings /> },
+  return <PageHeader area="组织管理" title="配置中心" description="管理组织成员类型、每日核对和飞书事件连接。"><Card><Tabs activeKey={tab} onChange={value => setParams({ tab: value })} items={[
+    { key: 'employee-types', label: '成员类型', children: <EmployeeTypeSettings /> },
+    { key: 'change-labels', label: '变更字段名称', children: <ChangeLabelSettings /> },
     { key: 'schedule', label: '每日核对', children: <ReconcileSettings /> },
     { key: 'event-monitor', label: '飞书事件连接', children: <EventMonitorSettings /> },
   ]} /></Card></PageHeader>;

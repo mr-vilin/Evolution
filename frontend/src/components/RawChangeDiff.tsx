@@ -43,7 +43,7 @@ function compareLines(before: unknown, after: unknown): LinePair[] {
   return result.length ? result : [{}];
 }
 
-const types: Record<string, string> = { employee: '人员信息', department: '部门信息', membership: '部门归属' };
+const types: Record<string, string> = { employee: '成员信息', department: '部门信息', membership: '部门归属' };
 
 export function RawChangeDiff({ records }: { records: RawRecord[] }) {
   if (!records.length) return <Empty description="暂无原始记录" />;

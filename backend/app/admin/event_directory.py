@@ -26,6 +26,7 @@ def event_directory(db, event):
         add(user_ids, obj.get('user_id'))
         add(open_ids, obj.get('open_id'))
         add(open_ids, obj.get('leader_user_id'))
+        add(user_ids, obj.get('leader_user_id'))
         for field in ('leaders', 'department_hrbps', 'dotted_line_leader_user_ids'):
             entries = obj.get(field)
             if not isinstance(entries, list):

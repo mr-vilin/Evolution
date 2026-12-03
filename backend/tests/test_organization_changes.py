@@ -228,7 +228,7 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
             assert records['data'][0]['object_id'] == identifier
             assert records['data'][0]['event_id'] == 'e-older'
             record = records['data'][0]
-            assert {'field': 'mobile', 'before': None, 'after': '12345678901'} in record['changes']
+            assert {'field': 'mobile', 'label': 'mobile', 'before': None, 'after': '12345678901'} in record['changes']
             assert record['raw_records'][0]['after']['mobile'] == '12345678901'
         assert client.get('/admin/api/organization-changes',
                           params={'event_id': 'e-tie'}).json()['meta']['total'] == 0
@@ -239,5 +239,37 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
         assert '12345678901' not in str(hidden)
         assert hidden['raw_records'][0]['after']['name'] == '新名称'
 
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_admin_can_rename_and_clear_member_fields_on_historical_changes(sqlite_sessions):
+    from app.dependencies import require_admin_write
+    from app.persistence.models import Employee
+
+    admin = SimpleNamespace(open_id='admin')
+    with sqlite_sessions.begin() as db:
+        db.add(Employee(id='boss', feishu_user_id='boss', name='新上级'))
+        db.add(ChangeLog(object_type='employee', object_id='u', source='feishu',
+                         before_data={'leader_user_id': 'old'}, after_data={'leader_user_id': 'boss'},
+                         committed_at=datetime(2026, 12, 1)))
+    app.dependency_overrides[get_runtime] = lambda: SimpleNamespace(sessions=sqlite_sessions)
+    app.dependency_overrides[get_admin_identity] = lambda: admin
+    path = '/admin/api/settings/change-field-labels/employee'
+    try:
+        client = TestClient(app)
+        assert client.put(path, json={'labels': {}}).status_code in (401, 403)
+        app.dependency_overrides[require_admin_write] = lambda: (admin, None)
+        for labels in ({'leader_user_id': '我的上级'}, {}):
+            assert client.put(path, json={'labels': labels}).status_code == 200
+            assert client.get(path).json()['data'] == labels
+            record, = client.get('/admin/api/organization-changes').json()['data']
+            change, = record['changes']
+            assert change['label'] == labels.get('leader_user_id', 'leader_user_id')
+            assert change['after_person']['name'] == '新上级'
+            assert change['before'] == 'old'
+            assert client.get(path.replace('employee', 'department')).json()['data'] == {}
+        assert client.put(path, json={'labels': {'a': ' '}}).status_code == 422
+        assert client.put(path, json={'labels': {'a': '甲', ' a': '乙'}}).status_code == 422
     finally:
         app.dependency_overrides.clear()

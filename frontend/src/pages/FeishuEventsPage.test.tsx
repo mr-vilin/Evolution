@@ -38,6 +38,7 @@ function setup(initialPath: string) {
     if (url === '/admin/api/sync/events/event-1') return Response.json({ data: {
       ...event, event_type: 'contact.department.updated_v3', object_name: '研发部', status: 'failed',
       error_code: 'PENDING_VERIFICATION', processing: { method: 'detail' }, payload, format_version: 2,
+      field_labels: { leader_user_id: '主负责人', order: '同级部门排序', leaders: '负责人名单' },
       people: { user_id: {}, open_id: { 'ou-one': { name: '主负责人甲', avatar_url: 'https://example.test/a.png' } } },
     }, meta: {} });
     if (url.startsWith('/admin/api/sync/events?')) return Response.json({ data: [event], meta: { total_count: 1 } });
@@ -71,10 +72,10 @@ it('从变更记录跳转，按旧字段展示差异并查看完整载荷', asyn
   const changes = within(screen.getByRole('columnheader', { name: '事件前' }).closest('table')!);
   expect(changes.queryByText('added')).toBeNull();
   expect(changes.queryByText('状态')).toBeNull();
-  expect(changes.getByText('主负责人').closest('tr')?.textContent).toBe('主负责人null主负责人甲');
+  expect(changes.getByText('主负责人').closest('tr')?.textContent).toBe('主负责人-主负责人甲');
   expect(changes.getByText('同级部门排序').closest('tr')?.textContent).toBe('同级部门排序02');
   expect(changes.getByText('removed').closest('tr')?.textContent).toBe('removedfalse-');
-  expect(changes.getByText('负责人').closest('tr')?.textContent).toBe('负责人[]主负责人甲主ou-two');
+  expect(changes.getByText('负责人名单').closest('tr')?.textContent).toBe('负责人名单-主负责人甲主ou-two');
   fireEvent.focus(screen.getByLabelText('查看错误编码'));
   await screen.findByText('PENDING_VERIFICATION');
   fireEvent.click(screen.getByRole('button', { name: '查看事件载荷' }));
@@ -94,10 +95,19 @@ it('事件列表支持 ID 检索及详情跳转', async () => {
   fireEvent.click(timeHeader);
   await waitFor(() => expect(paths.some(path => path.includes('sort=asc'))).toBe(true));
   expect(screen.getByText('飞书事件连接状态')).toBeTruthy();
-  expect(screen.getByText('人员变更')).toBeTruthy();
+  expect(screen.getByText('成员变更')).toBeTruthy();
   expect(paths.some(path => path.includes('page=1') && path.includes('sort=desc'))).toBe(true);
   fireEvent.change(screen.getByPlaceholderText('搜索事件 ID 或对象 ID'), { target: { value: 'u1' } });
   await waitFor(() => expect(paths.some(path => path.startsWith('/admin/api/sync/events?') && path.includes('keyword=u1'))).toBe(true));
   fireEvent.click(await screen.findByLabelText('查看详情'));
   await screen.findByText('基本信息');
+});
+
+it('列表展开按需读取同一事件变化', async () => {
+  const paths = setup('/feishu-events');
+  await screen.findByText('测试员工');
+  expect(paths).not.toContain('/admin/api/sync/events/event-1');
+  fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+  expect(await screen.findByText('负责人名单')).toBeTruthy();
+  expect(screen.queryByText('基本信息')).toBeNull();
 });
