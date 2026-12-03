@@ -247,6 +247,9 @@ class SyncJob(Base):
     attempt: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), default=1, comment="任务尝试次数")
     execution_count: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), default=0, server_default=sql_text("0"), comment="任务执行次数")
     retry_count: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), default=0, server_default=sql_text("0"), comment="任务重试次数")
+    result_revision: Mapped[int] = mapped_column(
+        BigInteger().with_variant(MYSQL_BIGINT(unsigned=True), "mysql"),
+        default=0, server_default=sql_text("0"), comment="任务已提交的结果发布批次版本，每次发布事务递增")
     total_count: Mapped[int | None] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), comment="任务对象总数")
     success_count: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), default=0, server_default=sql_text("0"), comment="任务成功对象数")
     failure_count: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), default=0, server_default=sql_text("0"), comment="任务失败对象数")
@@ -325,7 +328,8 @@ class ChangeLog(Base):
     before_data: Mapped[dict | None] = mapped_column(JSON, comment="变更前数据")
     after_data: Mapped[dict | None] = mapped_column(JSON, comment="变更后数据")
     committed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, comment="变更提交时间")
-    __table_args__ = _table_args("数据变更审计日志")
+    __table_args__ = (Index("ix_change_log_job_committed", "job_id", "committed_at", "id"),
+                      _table_args("数据变更审计日志"))
 
 
 class OperationReceipt(Base):

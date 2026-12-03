@@ -13,12 +13,27 @@ function setup(path = '/sync') {
   render(<App><MemoryRouter initialEntries={[path]}><Address /><Routes><Route path="/sync" element={<SyncPage />} /><Route path="/sync/jobs/:id" element={<SyncJobPage />} /></Routes></MemoryRouter></App>);
 }
 it('旧任务链接进入独立详情，默认成员并能查看新增及关系变更', async () => {
+  const paths: string[] = [];
+  let releaseResults!: () => void;
+  const firstResults = new Promise<void>(resolve => { releaseResults = resolve; });
   vi.stubGlobal('fetch', async (url: string) => {
-    if (url === '/admin/api/sync/jobs/j1') return Response.json({ data: { job_id: 'j1', type: 'full', status: 'succeeded', phase: 'published', executor_name: '执行甲', executor_avatar_url: '/executor.png', processed_count: 2, progress_total: 2, details: [
-      { id: 1, object_type: 'employee', object_id: 'u', object_name: '测试成员', avatar_url: '/employee.png', status: 'succeeded', action: 'create', change_type: 'create', record_ids: [10], changes: [{ id: 10, object_type: 'employee', before: null, after: { name: '测试成员' } }] },
-      { id: 3, object_type: 'employee', object_id: 'other', object_name: '未变成员', status: 'succeeded', change_type: 'unchanged' },
-      { id: 2, object_type: 'department', object_id: 'd', object_name: '测试部门', status: 'succeeded', action: 'unchanged', change_type: 'unchanged', changes: [] },
-    ] }, meta });
+    paths.push(url);
+    if (url === '/admin/api/sync/jobs/j1/progress') return Response.json({ data: { job_id: 'j1', type: 'full', status: 'succeeded', phase: 'published', executor_name: '执行甲', executor_avatar_url: '/executor.png', processed_count: 2, progress_total: 2, attempt: 1, result_revision: 1 }, meta });
+    if (url.startsWith('/admin/api/sync/jobs/j1/results?')) {
+      const params = new URLSearchParams(url.split('?')[1]);
+      const objectType = params.get('object_type');
+      const changeType = params.get('change_type');
+      if (objectType === 'employee') await firstResults;
+      const rows = objectType === 'employee' ? [
+        { id: 1, object_type: 'employee', object_id: 'u', object_name: '测试成员', avatar_url: '/employee.png', status: 'succeeded', change_type: 'create', record_ids: [10], has_raw_changes: true },
+      ] : changeType === 'unchanged' ? [
+        { id: 2, object_type: 'department', object_id: 'd', object_name: '测试部门', status: 'succeeded', change_type: 'unchanged', has_raw_changes: false },
+      ] : [];
+      return Response.json({ data: rows, meta: { total: rows.length, page: 1, object_counts: { employee: 2, department: 1 }, attempt: 1, result_revision: 1, status: 'succeeded' } });
+    }
+    if (url === '/admin/api/sync/jobs/j1/results/raw?object_type=employee&object_id=u') return Response.json({ data: [
+      { id: 10, object_type: 'employee', before: null, after: { name: '测试成员' } },
+    ], meta });
     if (url === '/admin/api/organization-changes?object_type=employee&record_id=10') return Response.json({ data: [{
       id: 10, changes: [{ field: 'membership:d1', before: null, after: '主部门' }],
       department_change: { field: 'departments', before: [], after: [{ id: 'd1', name: '运营门店', primary: true }] },
@@ -27,6 +42,10 @@ it('旧任务链接进入独立详情，默认成员并能查看新增及关系�
     return Response.json({ data: [], meta });
   });
   setup('/sync?job=j1');
+  expect(await screen.findByAltText('执行甲的头像')).toBeTruthy();
+  expect(paths.some(path => path.includes('/results?'))).toBe(true);
+  expect(screen.queryByText('测试成员')).toBeNull();
+  releaseResults();
   expect(await screen.findByText('测试成员')).toBeTruthy();
   expect(screen.getByLabelText('当前地址').textContent).toBe('/sync/jobs/j1');
   expect(screen.getByText('同步结果')).toBeTruthy();
@@ -45,8 +64,10 @@ it('旧任务链接进入独立详情，默认成员并能查看新增及关系�
   expect(screen.queryByText('未变成员')).toBeNull();
   expect(screen.queryByText('刷新', { selector: 'button span' })).toBeNull();
   expect(screen.getByText('#10', { selector: 'a' }).getAttribute('href')).toBe('/logs?object_type=employee&record_id=10');
+  expect(paths.some(path => path.includes('/results/raw'))).toBe(false);
   fireEvent.click(screen.getByLabelText('查看原始记录', { selector: 'button' }));
   expect(await screen.findByText('原始记录 JSON', { selector: '.ant-modal-title' })).toBeTruthy();
+  expect(await screen.findByRole('table', { name: '原始 JSON 对比' })).toBeTruthy();
   fireEvent.click(document.querySelector('.ant-modal-close')!);
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByLabelText('对象类型'));
@@ -99,14 +120,48 @@ it('列表显示业务信息及筛选，不再展示内部任务 ID 和事件面
   await waitFor(() => expect(paths.some(path => path.includes('type=subtree'))).toBe(true));
   expect(paths.some(path => path.includes('/sync/events'))).toBe(false);
 });
+it('同步结果可以翻到服务端第二页并在搜索时回到第一页', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/progress')) return Response.json({ data: { type: 'full', status: 'succeeded' }, meta });
+    const params = new URLSearchParams(url.split('?')[1]);
+    const page = Number(params.get('page'));
+    const keyword = params.get('keyword');
+    const names = keyword === '目标' && page === 1 ? ['搜索命中']
+      : page === 1 ? Array.from({ length: 20 }, (_, index) => `成员 ${index + 1}`) : ['成员 21'];
+    return Response.json({
+      data: names.map((name, index) => ({ id: (page - 1) * 20 + index + 1, object_type: 'employee',
+        object_id: name, object_name: name, status: 'succeeded', change_type: 'update' })),
+      meta: { total: keyword ? 1 : 21, requested_page: page, page, object_counts: { employee: 21, department: 0 } },
+    });
+  });
+  setup('/sync/jobs/j1');
+  expect(await screen.findByText('成员 20')).toBeTruthy();
+  fireEvent.click(screen.getByTitle('2'));
+  expect(await screen.findByText('成员 21')).toBeTruthy();
+  expect(screen.queryByText('成员 20')).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText('搜索名称或对象 ID'), { target: { value: '目标' } });
+  expect(await screen.findByText('搜索命中')).toBeTruthy();
+});
+
 it('活动详情轮询到完成后停止，保留分批入库信息', async () => {
-  let reads = 0;
-  vi.stubGlobal('fetch', async () => {
-    reads += 1;
-    return Response.json({ data: { job_id: 'j1', type: 'reconcile', status: reads === 1 ? 'running' : 'succeeded', details: [], processed_count: 50, success_count: 50 }, meta });
+  let progressReads = 0;
+  const resultPaths: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/progress')) {
+      progressReads += 1;
+      return Response.json({ data: { job_id: 'j1', type: 'reconcile', status: progressReads < 3 ? 'running' : 'succeeded', attempt: 1, result_revision: progressReads < 3 ? 1 : 2, processed_count: 50, success_count: 50 }, meta });
+    }
+    if (url.includes('/results?')) {
+      resultPaths.push(url);
+      return Response.json({ data: [], meta: { total: 0, page: 1, attempt: 1, result_revision: progressReads < 3 ? 1 : 2, status: progressReads < 3 ? 'running' : 'succeeded' } });
+    }
+    throw new Error('Unexpected request: ' + url);
   });
   setup('/sync/jobs/j1');
   expect(await screen.findByText('执行中')).toBeTruthy();
   expect(screen.getByText('成功 50 / 失败 0 / 已处理 50')).toBeTruthy();
-  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy(), { timeout: 10000 });
-});
+  await waitFor(() => expect(progressReads).toBe(2), { timeout: 5000 });
+  expect(resultPaths).toHaveLength(1);
+  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy(), { timeout: 5000 });
+  await waitFor(() => expect(resultPaths).toHaveLength(2));
+}, 12000);

@@ -3,7 +3,7 @@ import json
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import func, literal, select, union
+from sqlalchemy import func, literal, select, union, union_all
 
 from app.persistence.models import ChangeLog, Department, Employee, LoginIdentity, PendingFact, SyncJob, SyncJobDetail, SystemSetting
 from app.sync.change_records import visible_record_ids
@@ -118,57 +118,127 @@ def add_job_context(db, rows, summaries):
     return summaries
 
 
-def job_details(db, job_id):
-    job = db.get(SyncJob, job_id)
-    details = list(db.scalars(select(SyncJobDetail).where(SyncJobDetail.job_id == job_id, SyncJobDetail.attempt == job.attempt).order_by(SyncJobDetail.id)))
-    changes = defaultdict(list)
-    source_logs = defaultdict(list)
-    for log in db.scalars(select(ChangeLog).where(ChangeLog.job_id == job_id,
-                            ChangeLog.object_type.in_(['employee', 'department', 'membership'])).order_by(ChangeLog.committed_at, ChangeLog.id)):
-        key = ('employee' if log.object_type == 'membership' else log.object_type, log.object_id)
-        source_logs[key].append(log)
-        changes[key].append({'id': log.id, 'object_type': log.object_type,
-                             'action': 'create' if log.before_data is None else 'delete' if log.after_data is None else 'update',
-                             'before': log.before_data, 'after': log.after_data, 'committed_at': utc_datetime(log.committed_at)})
-    def record_fields(kind, identifier, status):
-        logs = source_logs[(kind, identifier)]
-        record_ids = visible_record_ids(logs)
-        own = [log for log in logs if log.object_type == kind and log.source == 'feishu']
-        change_type = None
-        if record_ids:
-            change_type = ('create' if any(log.before_data is None for log in own) else
-                           'delete' if any(log.after_data is None for log in own) else 'update')
-        elif status == 'succeeded':
-            change_type = 'unchanged'
-        return {'record_ids': record_ids, 'change_type': change_type}
+def _detail_query(job):
+    return select(SyncJobDetail).where(SyncJobDetail.job_id == job.id, SyncJobDetail.attempt == job.attempt)
 
-    result = []
-    for detail in details:
-        logs = changes.pop((detail.object_type, detail.object_id), [])
-        own_logs = [log for log in logs if log['object_type'] == detail.object_type]
+
+def _log_query(job_id, object_type=None):
+    kinds = ('employee', 'membership') if object_type == 'employee' else (
+        ('department',) if object_type == 'department' else ('employee', 'department', 'membership'))
+    return select(ChangeLog).where(ChangeLog.job_id == job_id, ChangeLog.object_type.in_(kinds))
+
+
+def _raw_record(log):
+    return {'id': log.id, 'object_type': log.object_type,
+            'action': 'create' if log.before_data is None else 'delete' if log.after_data is None else 'update',
+            'before': log.before_data, 'after': log.after_data, 'committed_at': utc_datetime(log.committed_at)}
+
+
+def _record_fields(kind, status, logs, include_raw):
+    record_ids = visible_record_ids(logs)
+    change_type = None
+    if record_ids:
+        own = [log for log in logs if log.object_type == kind and log.source == 'feishu']
+        change_type = ('create' if any(log.before_data is None for log in own) else
+                       'delete' if any(log.after_data is None for log in own) else 'update')
+    elif status == 'succeeded':
+        change_type = 'unchanged'
+    fields = {'record_ids': record_ids, 'change_type': change_type}
+    if include_raw:
+        fields['changes'] = [_raw_record(log) for log in logs]
+    else:
+        fields['has_raw_changes'] = bool(logs)
+    return fields
+
+
+def _job_result_rows(db, job, object_type=None, *, include_raw=False):
+    detail_query = _detail_query(job)
+    if object_type:
+        detail_query = detail_query.where(SyncJobDetail.object_type == object_type)
+    logs_by_object = defaultdict(list)
+    for log in db.scalars(_log_query(job.id, object_type).order_by(ChangeLog.committed_at, ChangeLog.id)):
+        kind = 'employee' if log.object_type == 'membership' else log.object_type
+        logs_by_object[(kind, log.object_id)].append(log)
+
+    for detail in db.scalars(detail_query.order_by(SyncJobDetail.id)):
+        logs = logs_by_object.pop((detail.object_type, detail.object_id), [])
+        own = [log for log in logs if log.object_type == detail.object_type]
         action = ('failed' if detail.status == 'failed' else
-                  'create' if any(log['action'] == 'create' for log in own_logs) else
-                  'delete' if any(log['action'] == 'delete' for log in own_logs) else
+                  'create' if any(log.before_data is None for log in own) else
+                  'delete' if any(log.before_data is not None and log.after_data is None for log in own) else
                   'update' if logs else 'unchanged' if detail.status == 'succeeded' else 'pending')
-        result.append({'id': detail.id, 'object_type': detail.object_type, 'object_id': detail.object_id,
-                       'object_name': detail.object_name, 'status': detail.status, 'action': action,
-                       'error_code': detail.error_code, 'error_message': detail.error_message,
-                       'attempt': detail.attempt, 'started_at': utc_datetime(detail.started_at),
-                       'finished_at': utc_datetime(detail.finished_at), 'change_log_id': detail.change_log_id,
-                       'changes': logs, **record_fields(detail.object_type, detail.object_id, detail.status)})
-    # 覆盖降级、关系失效等也可能仅产生日志，不丢弃这些与任务关联的变更。
-    for (kind, identifier), logs in changes.items():
-        result.append({'id': f'log-{logs[0]["id"]}', 'object_type': kind, 'object_id': identifier,
-                       'object_name': next((log['after'].get('name') for log in logs if isinstance(log['after'], dict) and log['after'].get('name')), None),
-                       'status': 'succeeded', 'action': 'update', 'changes': logs,
-                       **record_fields(kind, identifier, 'succeeded')})
-    employee_ids = {row['object_id'] for row in result if row['object_type'] == 'employee'}
+        yield {'id': detail.id, 'object_type': detail.object_type, 'object_id': detail.object_id,
+               'object_name': detail.object_name, 'status': detail.status, 'action': action,
+               'error_code': detail.error_code, 'error_message': detail.error_message,
+               'attempt': detail.attempt, 'started_at': utc_datetime(detail.started_at),
+               'finished_at': utc_datetime(detail.finished_at), 'change_log_id': detail.change_log_id,
+               **_record_fields(detail.object_type, detail.status, logs, include_raw)}
+
+    # 覆盖降级、关系失效等也可能仅产生日志。
+    for (kind, identifier), logs in logs_by_object.items():
+        name = next((log.after_data['name'] for log in logs
+                     if isinstance(log.after_data, dict) and log.after_data.get('name')), None)
+        yield {'id': f'log-{logs[0].id}', 'object_type': kind, 'object_id': identifier,
+               'object_name': name, 'status': 'succeeded', 'action': 'update',
+               **_record_fields(kind, 'succeeded', logs, include_raw)}
+
+
+def _add_result_avatars(db, rows):
+    employee_ids = {row['object_id'] for row in rows if row['object_type'] == 'employee'}
     if employee_ids:
         avatars = dict(db.execute(select(Employee.id, Employee.avatar_url).where(Employee.id.in_(employee_ids))).all())
-        for row in result:
+        for row in rows:
             if row['object_type'] == 'employee':
                 row['avatar_url'] = avatars.get(row['object_id'])
-    return protect_employee_history(db, result)
+
+
+def job_details(db, job_id):
+    rows = list(_job_result_rows(db, db.get(SyncJob, job_id), include_raw=True))
+    _add_result_avatars(db, rows)
+    return protect_employee_history(db, rows)
+
+
+def _result_object_counts(db, job):
+    objects = union_all(
+        _detail_query(job).with_only_columns(SyncJobDetail.object_type, SyncJobDetail.object_id),
+        _log_query(job.id).with_only_columns(ChangeLog.object_type, ChangeLog.object_id),
+    )
+    ids_by_kind = defaultdict(set)
+    for kind, identifier in db.execute(objects):
+        ids_by_kind['employee' if kind == 'membership' else kind].add(identifier)
+    return {kind: len(ids_by_kind[kind]) for kind in ('employee', 'department')}
+
+
+def job_result_page(db, job, *, object_type, change_type, keyword, page, page_size):
+    change_types = {'create', 'update', 'delete'} if change_type == 'changed' else {change_type}
+    search = (keyword or '').strip().lower()
+    matched = []
+    for row in _job_result_rows(db, job, object_type):
+        if change_type and row['change_type'] not in change_types:
+            continue
+        if search and not any(search in value.lower() for value in (row['object_name'], row['object_id']) if value):
+            continue
+        matched.append(row)
+    total = len(matched)
+    requested_page = page
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    start = (page - 1) * page_size
+    rows = matched[start:start + page_size]
+    _add_result_avatars(db, rows)
+    return {'data': rows, 'meta': {'total': total, 'page': page, 'requested_page': requested_page, 'page_size': page_size,
+                                  'object_counts': _result_object_counts(db, job),
+                                  'result_revision': job.result_revision, 'attempt': job.attempt, 'status': job.status}}
+
+
+def job_result_raw(db, job_id, object_type, object_id):
+    stmt = _log_query(job_id, object_type).where(ChangeLog.object_id == object_id)
+    # 数据库排序规则允许忽略大小写与重音，历史记录归并和脱敏使用精确对象 ID。
+    changes = [_raw_record(log) for log in db.scalars(stmt.order_by(ChangeLog.committed_at, ChangeLog.id))
+               if log.object_id == object_id]
+    if changes and object_type == 'employee':
+        [row] = protect_employee_history(db, [{'object_type': object_type, 'object_id': object_id, 'changes': changes}])
+        return row['changes']
+    return changes
 
 
 def initialization_date(db):
