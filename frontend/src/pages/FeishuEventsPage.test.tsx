@@ -1,6 +1,6 @@
 import { App } from 'antd';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import FeishuEventsPage from './FeishuEventsPage';
 import FeishuEventDetailPage from './FeishuEventDetailPage';
@@ -116,9 +116,16 @@ it('列表展开按需读取同一事件变化', async () => {
 
 it.each([['empty', '暂无可展示的字段变化'], ['failed', '事件读取失败']] as const)(
   '事件展开区分空记录和读取错误 %s', async (state, expected) => {
-    setup('/feishu-events', state);
-    await screen.findByText('测试员工');
-    fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
-    expect(await screen.findByText(expected)).toBeTruthy();
-    if (state === 'failed') expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+    const paths = setup('/feishu-events', state);
+    const subject = await screen.findByText('测试员工');
+    await act(async () => {
+      fireEvent.click(subject.closest('tr')!.querySelector('.ant-table-row-expand-icon')!);
+    });
+    const expanded = document.querySelector('.ant-table-expanded-row')!;
+    expect(expanded.textContent).toContain(expected);
+    if (state === 'failed') {
+      const retry = expanded.querySelector('button')!;
+      await act(async () => { fireEvent.click(retry); });
+      expect(paths.filter(path => path.endsWith('/event-1'))).toHaveLength(2);
+    }
   });

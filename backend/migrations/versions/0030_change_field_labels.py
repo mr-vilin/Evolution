@@ -1,7 +1,8 @@
 """为成员和部门分别写入初始变更字段名称。"""
 import json
 
-from alembic import op
+from alembic import context, op
+from alembic.script import ScriptDirectory
 import sqlalchemy as sa
 
 revision = '0030_change_field_labels'
@@ -37,4 +38,16 @@ def upgrade():
 
 def downgrade():
     # 旧应用忽略此命名空间，保留配置以免丢失管理员修改。
-    pass
+    if context.is_offline_mode():
+        return
+    # MySQL 会逐步提交 Alembic 版本，须在离开 0030 前执行后续迁移已有的证据检查。
+    scripts = ScriptDirectory.from_config(context.config)
+    target = context.get_revision_argument()
+    if isinstance(target, str) and target.startswith('-'):
+        # 0029 及更早的保护条件按原始相对参数判断。
+        check_evidence = int(target[1:]) >= 5
+    else:
+        revision_target = scripts.get_revision(target)
+        check_evidence = revision_target is None or revision_target.revision < '0020_tencent_history'
+    if check_evidence:
+        scripts.get_revision('0020_tencent_history').module.check_downgrade(target)
