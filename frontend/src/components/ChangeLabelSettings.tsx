@@ -13,8 +13,9 @@ function LabelGroup({ group }: { group: string }) {
   async function save(labels: Record<string, string>) {
     setSaving(true);
     try {
-      await request(path, { method: 'PUT', body: { labels } });
+      await request(path, { method: 'PUT', body: { labels, previous: resource.data } });
       message.success('变更字段名称已保存');
+      resource.reload();
     } catch (error) {
       message.error(error instanceof Error ? error.message : '保存失败，请重试');
     } finally { setSaving(false); }

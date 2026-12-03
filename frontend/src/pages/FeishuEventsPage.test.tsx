@@ -29,15 +29,17 @@ const record = {
   raw_records: [{ id: 1, object_type: 'employee', before: { job_title: '专员' }, after: { job_title: '主管' } }],
 };
 
-function setup(initialPath: string) {
+function setup(initialPath: string, detailState?: 'empty' | 'failed') {
   const paths: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
     paths.push(url);
     const params = new URL(url, 'http://local').searchParams;
     if (url === '/admin/api/status') return Response.json({ data: { connection: { status: 'connected' } }, meta: {} });
+    if (url === '/admin/api/sync/events/event-1' && detailState === 'failed') return Response.json(
+      { error: { message: '事件读取失败' } }, { status: 500 });
     if (url === '/admin/api/sync/events/event-1') return Response.json({ data: {
       ...event, event_type: 'contact.department.updated_v3', object_name: '研发部', status: 'failed',
-      error_code: 'PENDING_VERIFICATION', processing: { method: 'detail' }, payload, format_version: 2,
+      error_code: 'PENDING_VERIFICATION', processing: { method: 'detail' }, payload: detailState === 'empty' ? {} : payload, format_version: 2,
       field_labels: { leader_user_id: '主负责人', order: '同级部门排序', leaders: '负责人名单' },
       people: { user_id: {}, open_id: { 'ou-one': { name: '主负责人甲', avatar_url: 'https://example.test/a.png' } } },
     }, meta: {} });
@@ -111,3 +113,12 @@ it('列表展开按需读取同一事件变化', async () => {
   expect(await screen.findByText('负责人名单')).toBeTruthy();
   expect(screen.queryByText('基本信息')).toBeNull();
 });
+
+it.each([['empty', '暂无可展示的字段变化'], ['failed', '事件读取失败']] as const)(
+  '事件展开区分空记录和读取错误 %s', async (state, expected) => {
+    setup('/feishu-events', state);
+    await screen.findByText('测试员工');
+    fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+    expect(await screen.findByText(expected)).toBeTruthy();
+    if (state === 'failed') expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+  });

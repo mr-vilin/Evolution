@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 
@@ -25,6 +25,7 @@ def field_labels(db, object_type):
 
 class FieldLabels(BaseModel):
     labels: dict[str, str]
+    previous: dict[str, str]
 
     @field_validator('labels')
     @classmethod
@@ -54,6 +55,8 @@ def save_labels(object_type: ObjectType, body: FieldLabels, authorization=Depend
     with runtime.sessions.begin() as db:
         db.scalar(select(SystemSetting).where(SystemSetting.setting_key == 'task_queue_lock').with_for_update())
         before = field_labels(db, object_type)
+        if before != body.previous and before != body.labels:
+            raise HTTPException(409, {'code': 'CHANGE_LABELS_CONFLICT', 'message': '此组配置已被其他管理员修改，请刷新页面后重新核对'})
         if before != body.labels:
             db.merge(SystemSetting(setting_key=key, value=json.dumps(body.labels, ensure_ascii=False)))
             db.add(ChangeLog(object_type='settings', object_id=key, source='admin', actor=f'admin:{identity.open_id}',

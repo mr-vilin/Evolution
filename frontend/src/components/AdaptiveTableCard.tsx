@@ -42,7 +42,7 @@ export function AdaptiveTableCard<T extends object>({title,headerExtra,tabList,t
   },[]);
   const columns=table.columns?.map(column=>{
     const narrow=layout.width<600;
-    if(column.fixed==='left' || column.fixed===true)return {...column,width:narrow?narrowLeftWidth:column.width,fixed:narrow && layout.width<narrowLeftWidth+96 ? false:column.fixed};
+    if(column.fixed==='left' || column.fixed===true)return {...column,width:narrow?narrowLeftWidth:column.width};
     if(column.fixed==='right') {
       const left=table.columns?.filter(item=>item.fixed==='left'||item.fixed===true).reduce((total,item)=>total+(narrow?narrowLeftWidth:Number(item.width)||160),0) ?? 0;
       const width=narrow?96:Number(column.width)||96;

@@ -260,16 +260,19 @@ def test_admin_can_rename_and_clear_member_fields_on_historical_changes(sqlite_s
         client = TestClient(app)
         assert client.put(path, json={'labels': {}}).status_code in (401, 403)
         app.dependency_overrides[require_admin_write] = lambda: (admin, None)
+        previous = {}
         for labels in ({'leader_user_id': '我的上级'}, {}):
-            assert client.put(path, json={'labels': labels}).status_code == 200
+            assert client.put(path, json={'labels': labels, 'previous': previous}).status_code == 200
+            previous = labels
             assert client.get(path).json()['data'] == labels
             record, = client.get('/admin/api/organization-changes').json()['data']
             change, = record['changes']
             assert change['label'] == labels.get('leader_user_id', 'leader_user_id')
             assert change['after_person']['name'] == '新上级'
             assert change['before'] == 'old'
+            assert client.put(path, json={'labels': {'a': '不同'}, 'previous': {'a': '过期'}}).status_code == 409
             assert client.get(path.replace('employee', 'department')).json()['data'] == {}
-        assert client.put(path, json={'labels': {'a': ' '}}).status_code == 422
-        assert client.put(path, json={'labels': {'a': '甲', ' a': '乙'}}).status_code == 422
+        assert client.put(path, json={'labels': {'a': ' '}, 'previous': {}}).status_code == 422
+        assert client.put(path, json={'labels': {'a': '甲', ' a': '乙'}, 'previous': {}}).status_code == 422
     finally:
         app.dependency_overrides.clear()
