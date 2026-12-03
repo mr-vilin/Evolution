@@ -97,6 +97,14 @@ class SystemSetting(Base):
     __table_args__ = _table_args("系统设置")
 
 
+class TenantToken(Base):
+    __tablename__ = "feishu_tenant_token"
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True, comment="环境、应用及租户标识的摘要")
+    ciphertext: Mapped[str | None] = mapped_column(Text, comment="租户访问令牌的认证加密密文")
+    expires_at: Mapped[int | None] = mapped_column(BigInteger, comment="飞书令牌到期的UTC纪元秒")
+    __table_args__ = _table_args("飞书租户令牌跨进程缓存")
+
+
 class Department(Base):
     __tablename__ = "department"
     id: Mapped[str] = mapped_column(SOURCE_ID, primary_key=True, comment="内部部门稳定标识")
@@ -105,6 +113,8 @@ class Department(Base):
     name: Mapped[str] = mapped_column(String(255), comment="部门名称")
     sort_order: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), 'mysql'), default=0, server_default='0', comment="同父级共享的本地展示顺序，非负整数，普通同步保留")
     leader_user_id: Mapped[str | None] = mapped_column(SOURCE_ID, comment="部门负责人用户标识")
+    leaders: Mapped[list | None] = mapped_column(JSON(none_as_null=True), comment="完整负责人及主副身份；空数组表示未设置，空值表示待同步")
+    chat_id: Mapped[str | None] = mapped_column(SOURCE_ID, comment="部门群标识；空字符串表示未绑定，空值表示待同步")
     status: Mapped[str] = mapped_column(String(32), default="active", comment="部门状态")
     sync_quality: Mapped[str] = mapped_column(String(32), default="unknown", comment="部门资料核验状态，用于同步监控和员工门店归属计算")
     is_root: Mapped[bool] = mapped_column(_UnsignedBoolean, default=False, comment="是否为组织树唯一根节点，部门ID为0")

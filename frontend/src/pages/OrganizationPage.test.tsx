@@ -8,6 +8,25 @@ const department = { id: 'a', parent_id: '0', name: '总部', path: ['组织', '
 const envelope = (data: unknown, meta = {}) => Response.json({ data, meta: { dataset_epoch: 'e', data_version: 1, next_cursor: null, ...meta } });
 beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => vi.unstubAllGlobals());
+it('在部门树和统计返回前保留表头，并只在人员查询成功后显示空态和人数', async () => {
+  let finishTree!: (response: Response) => void;
+  let finishSummary!: (response: Response) => void;
+  vi.stubGlobal('fetch', (url: string) => {
+    if (url.includes('/departments')) return new Promise<Response>(resolve => { finishTree = resolve; });
+    if (url.includes('/summary')) return new Promise<Response>(resolve => { finishSummary = resolve; });
+    return Promise.resolve(envelope([], { total_count: 0 }));
+  });
+  render(<App><MemoryRouter><OrganizationPage /></MemoryRouter></App>);
+  expect(screen.getByRole('columnheader', { name: '姓名' })).toBeTruthy();
+  expect(screen.getByRole('cell', { name: '正在加载人员' })).toBeTruthy();
+  expect(screen.queryByText('暂无数据')).toBeNull();
+  expect(screen.queryByText('共0人')).toBeNull();
+  await act(async () => finishTree(envelope([department])));
+  expect(screen.getByRole('cell', { name: '正在加载人员' })).toBeTruthy();
+  await act(async () => finishSummary(envelope({ department_id: '0', member_count: 0 })));
+  expect(await screen.findByText('暂无数据')).toBeTruthy();
+  expect(screen.getByText('共0人')).toBeTruthy();
+});
 it('默认查看本组织并按总人数限制直属范围，展开继续按需读取', async () => {
   const urls: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {

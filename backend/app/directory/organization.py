@@ -20,7 +20,7 @@ class OrganizationService:
 
     @classmethod
     def _members(cls, department_id, include_descendants):
-        stmt = select(Employee).where(Employee.status == 'active')
+        stmt = select(Employee).where(Employee.status == 'active', Employee.is_resigned.is_not(True))
         if department_id == '0' and include_descendants:
             return stmt
         relations = select(EmployeeDepartment.employee_id).join(Department, Department.id == EmployeeDepartment.department_id).where(
@@ -40,19 +40,21 @@ class OrganizationService:
         return stmt
 
     @staticmethod
-    def _account_conditions():
-        return {'activated': Employee.is_activated.is_(True), 'unactivated': Employee.is_activated.is_(False),
-                'frozen': Employee.is_frozen.is_(True), 'unjoin': Employee.is_unjoin.is_(True),
-                'resigned': Employee.is_resigned.is_(True),
-                'unknown': or_(*(getattr(Employee, key).is_(None) for key in (
-                    'is_activated', 'is_frozen', 'is_unjoin', 'is_resigned', 'is_exited')))}
+    def _display_status():
+        return case(
+            (Employee.is_resigned.is_(True), 'resigned'),
+            (Employee.is_frozen.is_(True), 'frozen'),
+            (Employee.is_activated.is_(True), 'activated'),
+            (Employee.is_activated.is_(False), 'unactivated'),
+            (Employee.is_unjoin.is_(True), 'unjoin'),
+            else_='unknown',
+        )
 
     @classmethod
     def _account_counts(cls, db, stmt):
-        # 独立事实可重叠；汇总不受当前状态选项、搜索词和分页影响。
-        aggregate = stmt.with_only_columns(*(
-            func.count(case((condition, 1))).label(key)
-            for key, condition in cls._account_conditions().items() if key != 'resigned'))
+        status = cls._display_status()
+        keys = ('activated', 'unactivated', 'frozen', 'unjoin', 'unknown')
+        aggregate = stmt.with_only_columns(*(func.count(case((status == key, 1))).label(key) for key in keys))
         return dict(db.execute(aggregate).mappings().one())
 
     def summary(self, *, dataset_epoch, data_version, department_id='0'):
@@ -128,8 +130,12 @@ class OrganizationService:
             scope_descendants = bool(filters.get('include_descendants')) and member_count <= 20
             # 面板查看与面板事实统计一致；普通搜索仍覆盖当前部门及下级。
             include_descendants = view_status != 'none' or bool(keyword) or scope_descendants
-            stmt = (self._summary_people(department_id).where(self._account_conditions()[view_status])
-                    if view_status != 'none' else self._members(department_id, include_descendants))
+            if view_status == 'none':
+                stmt = self._members(department_id, include_descendants)
+            else:
+                fact = {'unactivated': Employee.is_activated.is_(False), 'unjoin': Employee.is_unjoin.is_(True),
+                        'resigned': Employee.is_resigned.is_(True)}[view_status]
+                stmt = self._summary_people(department_id).where(fact)
             account_counts = self._account_counts(db, self._members(department_id, scope_descendants))
             if keyword:
                 stmt = stmt.where(or_(Employee.name.contains(keyword, autoescape=True),
@@ -137,7 +143,7 @@ class OrganizationService:
                                       Employee.feishu_user_id == keyword))
             account_status = filters.get('account_status', 'all')
             if view_status == 'none' and account_status != 'all':
-                stmt = stmt.where(self._account_conditions()[account_status])
+                stmt = stmt.where(self._display_status() == account_status)
             total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
             last = self.reads._last_id(state, 'organization-employees', filters)
             if last:

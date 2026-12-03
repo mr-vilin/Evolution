@@ -4,9 +4,9 @@ export interface DepartmentPerson { user_id: string; name: string; avatar_url: s
 export interface DepartmentDetails extends Department {
   feishu_department_id: string; parent_name: string | null;
   leaders: Array<DepartmentPerson & { leader_type: 1 | 2 }>;
-  chat_id: string | null; chat_name: string | null; chat_owner: DepartmentPerson | null;
-  chat_status: 'available' | 'not_set' | 'unavailable' | 'not_applicable';
-  detail_warnings: string[];
+  leaders_collected: boolean;
+  chat_id: string | null;
+  chat_status: 'bound' | 'not_set' | 'pending_sync' | 'not_applicable';
 }
 export interface Department { id: string; name: string; parent_id: string | null; path: string[]; status: RecordStatus; sync_quality?: string; is_root: boolean; leader_user_id?: string | null; leader_name?: string | null; is_store: boolean; store_code: string | null; notes: string | null; employee_count?: number; has_children?: boolean; sort_order?: number }
 export type FieldReadability = 'readable' | 'not_collected' | 'unreadable';

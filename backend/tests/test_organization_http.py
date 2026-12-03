@@ -107,7 +107,7 @@ def test_selection_cycle_includes_unloaded_descendants_and_preserves_partial_bra
         'dataset_epoch': 'old', 'data_version': 1, 'selected_ids': []}).status_code == 409
 
 
-def test_members_are_paged_deduplicated_and_filtered_by_raw_facts(organization_client):
+def test_members_are_paged_deduplicated_and_filtered_by_display_status(organization_client):
     client, sessions = organization_client
     with sessions.begin() as db:
         for index in range(45):
@@ -141,10 +141,10 @@ def test_members_are_paged_deduplicated_and_filtered_by_raw_facts(organization_c
     assert found(keyword='000000')['data'] == []
     assert found(keyword='u00')['data'][0]['user_id'] == 'u00'
     assert found(keyword='试成员')['meta']['total_count'] == 45
-    assert found(account_status='activated')['meta']['total_count'] == 1
+    assert found(account_status='activated')['meta']['total_count'] == 0
     assert found(account_status='frozen')['meta']['total_count'] == 1
     assert found(account_status='unactivated')['meta']['total_count'] == 1
-    assert found(account_status='unknown')['meta']['total_count'] == 44
+    assert found(account_status='unknown')['meta']['total_count'] == 43
     assert found(include_descendants=False)['meta']['total_count'] == 45
     assert first['meta']['members_limited'] is True
     assert first['meta']['include_descendants'] is False
@@ -185,7 +185,7 @@ def test_account_badges_follow_member_scope_without_search_or_status_filter(orga
     direct = read()['meta']['account_status_counts']
     assert direct == dict(activated=1, unactivated=0, frozen=0, unjoin=0, unknown=0)
     complete = read(include_descendants=True)['meta']['account_status_counts']
-    assert complete == dict(activated=1, unactivated=1, frozen=1, unjoin=1, unknown=1)
+    assert complete == dict(activated=1, unactivated=0, frozen=1, unjoin=0, unknown=0)
     assert read(include_descendants=True, account_status='activated', keyword='不存在')['meta']['account_status_counts'] == complete
     # 普通搜索仍能找到下级；数标保持下拉框所选的直属范围。
     searched = read(keyword='下级')

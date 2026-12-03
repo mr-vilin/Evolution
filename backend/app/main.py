@@ -157,7 +157,7 @@ def oauth_callback(
         return error('IDENTITY_NOT_CONFIGURED','飞书登录尚未配置',503)
     try:
         if not code: raise ValueError('OAUTH_CODE_MISSING')
-        session,csrf,session_token,profile=OAuthService(runtime.sessions,settings,FeishuClient(settings.feishu_app_id,settings.feishu_app_secret.get_secret_value())).complete(state,oauth_state,code)
+        session,csrf,session_token,profile=OAuthService(runtime.sessions,settings,FeishuClient.from_settings(settings, runtime.sessions)).complete(state,oauth_state,code)
         from .persistence.models import DatasetState
         with runtime.sessions() as db:
             initialized = db.get(DatasetState, 1).initialization_status == 'complete'

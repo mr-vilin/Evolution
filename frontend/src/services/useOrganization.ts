@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Department, Employee } from '../domain';
 import { ApiError, type Meta, query, request } from './http';
 
+import { useOrganizationTiming } from './useOrganizationTiming';
+
 export function sameDataset(a: Meta, b: Meta) {
   return a.dataset_epoch === b.dataset_epoch && a.data_version === b.data_version;
 }
@@ -12,6 +14,7 @@ const asError = (error: unknown) => error instanceof ApiError ? error : new ApiE
 interface Branch { loaded?: boolean; loading?: boolean; cursor?: string | null; error?: ApiError | null }
 
 export function useOrganizationTree(includeInactive: boolean) {
+  const received = useOrganizationTiming('tree');
   const [nodes, setNodes] = useState<Department[]>([]);
   const [meta, setMeta] = useState<Meta>({});
   const [branches, setBranches] = useState<Record<string, Branch>>({});
@@ -28,12 +31,14 @@ export function useOrganizationTree(includeInactive: boolean) {
     pending.current.add(parentId);
     setBranches(value => ({ ...value, [parentId]: { ...value[parentId], loading: true, error: null } }));
     try {
+      const started = performance.now();
       const result = await request<Department[]>('/admin/api/organization/departments' + query({
         parent_id: parentId, include_inactive: context.includeInactive, limit: 100,
         ...datasetQuery(context.meta), cursor: append ? context.branches[parentId]?.cursor : undefined,
       }));
       if (stamp !== generation.current) return;
       if (context.meta.dataset_epoch && !sameDataset(context.meta, result.meta)) throw new ApiError(409, 'DATASET_CHANGED', '数据已变化，请重新读取');
+      if (parentId === '0' && !append) received(started);
       setMeta(result.meta);
       setNodes(value => {
         const incoming = new Set(result.data.map(item => item.id));
@@ -45,7 +50,7 @@ export function useOrganizationTree(includeInactive: boolean) {
     } finally {
       if (stamp === generation.current) pending.current.delete(parentId);
     }
-  }, []);
+  }, [received]);
   useEffect(() => {
     generation.current += 1;
     pending.current.clear();
@@ -58,8 +63,10 @@ export function useOrganizationTree(includeInactive: boolean) {
 }
 
 export function useOrganizationPeople(departmentId: string | undefined, descendants: boolean, keyword: string, accountStatus: string, meta: Meta, viewStatus = 'none') {
+  const received = useOrganizationTiming('people');
   const [data, setData] = useState<Employee[]>([]);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number>();
+  const [readPath, setReadPath] = useState<string | null>(null);
   const [accountCounts, setAccountCounts] = useState<Record<string, number>>({});
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -81,6 +88,7 @@ export function useOrganizationPeople(departmentId: string | undefined, descenda
     pending.current = true;
     setLoading(true); setError(null);
     try {
+      const started = performance.now();
       const known = refreshCount == null ? new Set(seenCursors.current) : new Set<string>();
       const records = new Map<string, Employee>();
       let nextCursor = next;
@@ -95,6 +103,7 @@ export function useOrganizationPeople(departmentId: string | undefined, descenda
         if (nextCursor) known.add(nextCursor);
         for (const row of result.data) records.set(row.id, row);
       } while (nextCursor && refreshCount != null && records.size < refreshCount);
+      if (!next && refreshCount == null) received(started);
       seenCursors.current = known;
       setData(previous => next ? [...new Map([...previous.map(row => [row.id, row] as const), ...records]).values()] : [...records.values()]);
       setTotal(Number(resultMeta.total_count ?? 0));
@@ -108,14 +117,16 @@ export function useOrganizationPeople(departmentId: string | undefined, descenda
     } finally {
       if (stamp === generation.current) { pending.current = false; setLoading(false); }
     }
-  }, []);
+  }, [received]);
   useEffect(() => {
     generation.current += 1; pending.current = false; seenCursors.current.clear();
-    setData([]); setTotal(0); setAccountCounts({}); setCursor(null); setError(null); setLoading(false);
+    setReadPath(path); setData([]); setTotal(undefined); setAccountCounts({}); setCursor(null); setError(null); setLoading(false);
     void read();
     return () => { generation.current += 1; };
   }, [path, revision, read]);
-  return { data, total, accountCounts, cursor, loading, error, path, more: () => read(cursor),
+  const current = Boolean(path && readPath === path);
+  return { data: current ? data : [], total: current ? total : undefined, accountCounts: current ? accountCounts : {},
+    cursor: current ? cursor : null, loading: !current || loading, error: current ? error : null, path, more: () => read(cursor),
     refresh: () => void read(null, data.length),
     retry: () => void read(failedRead.current.cursor, failedRead.current.refreshCount),
     reload: () => setRevision(value => value + 1) };

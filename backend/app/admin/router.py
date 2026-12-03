@@ -290,16 +290,39 @@ def admin_department(department_id: str, identity=Depends(get_admin_identity), r
 
 
 @router.get('/departments/{department_id}/details')
-def admin_department_details(department_id: str, identity=Depends(get_admin_identity), runtime: Runtime = Depends(get_runtime), settings=Depends(get_settings)):
-    import httpx
+def admin_department_details(department_id: str, identity=Depends(get_admin_identity), runtime: Runtime = Depends(get_runtime)):
     from app.directory.details import department_details
-    from app.feishu.client import FeishuClient
-    data, meta = runtime.reads.get_department(department_id)
+    data, meta = department_details(runtime, department_id)
     if data is None:
         raise HTTPException(404, {'code': 'DEPARTMENT_NOT_FOUND', 'message': '部门不存在'})
-    with httpx.Client(timeout=5, follow_redirects=False) as http:
-        api = FeishuClient(settings.feishu_app_id, settings.feishu_app_secret.get_secret_value(), http=http) if settings.feishu_app_id and settings.feishu_app_secret else None
-        return {'data': department_details(data, runtime.sessions, api), 'meta': meta}
+    return {'data': data, 'meta': meta}
+
+
+@router.get('/departments/{department_id}/chat')
+def admin_department_chat(department_id: str, chat_id: str = Query(min_length=1, max_length=191),
+                          identity=Depends(get_admin_identity), runtime: Runtime = Depends(get_runtime), settings=Depends(get_settings)):
+    import httpx
+    from app.directory.details import live_chat
+    from app.feishu.client import FeishuClient
+    from app.persistence.models import Department
+    with runtime.sessions.begin() as db:
+        state = runtime.reads._state(db)
+        row = db.get(Department, department_id)
+        if row is None:
+            raise HTTPException(404, {'code': 'DEPARTMENT_NOT_FOUND', 'message': '部门不存在'})
+        if row.chat_id != chat_id:
+            raise HTTPException(409, {'code': 'CHAT_BINDING_CHANGED', 'message': '部门群绑定已变化，请重新读取部门资料'})
+        meta = runtime.reads._meta(state)
+    if not settings.feishu_app_id or not settings.feishu_app_secret:
+        raise HTTPException(503, {'code': 'FEISHU_NOT_CONFIGURED', 'message': '飞书应用尚未配置'})
+    try:
+        with httpx.Client(timeout=5, follow_redirects=False) as http:
+            api = FeishuClient.from_settings(settings, runtime.sessions, http=http)
+            return {'data': live_chat(runtime.sessions, api, chat_id), 'meta': meta}
+    except RuntimeError as exc:
+        message = ('读取部门群资料需要飞书群信息只读权限（im:chat:read）'
+                   if str(exc) == 'FEISHU_PERMISSION_REQUIRED' else '部门群资料暂无法读取，请稍后重试')
+        raise HTTPException(502, {'code': 'FEISHU_CHAT_UNAVAILABLE', 'message': message}) from None
 
 
 @router.get("/employees")

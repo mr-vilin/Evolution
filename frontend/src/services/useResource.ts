@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, type Meta, request } from './http';
 
-export function useResource<T>(path: string | null, retainOnReload = false) {
+import { useOrganizationTiming, type OrganizationStage } from './useOrganizationTiming';
+
+export function useResource<T>(path: string | null, retainOnReload = false, stage?: OrganizationStage) {
+  const received = useOrganizationTiming(stage);
   const previousPath = useRef<string | null>(null);
   const [data, setData] = useState<T | null>(null);
   const [meta, setMeta] = useState<Meta>({});
@@ -21,15 +24,16 @@ export function useResource<T>(path: string | null, retainOnReload = false) {
     setError(null);
     setLoading(Boolean(path));
     if (path) {
+      const started = performance.now();
       request<T>(path, { signal: controller.signal })
-        .then(response => { if (current) { setData(response.data); setMeta(response.meta); } })
+        .then(response => { if (current) { received(started); setData(response.data); setMeta(response.meta); } })
         .catch(reason => {
           if (current && reason?.name !== 'AbortError') setError(reason instanceof ApiError ? reason : new ApiError(0, 'REQUEST_FAILED', '读取失败，请重试'));
         })
         .finally(() => { if (current) setLoading(false); });
     }
     return () => { current = false; controller.abort(); };
-  }, [path, revision, retainOnReload]);
+  }, [path, revision, retainOnReload, received]);
 
   return { data, meta, error, loading, reload };
 }

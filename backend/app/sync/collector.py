@@ -211,6 +211,22 @@ def normalize_department(raw):
     inactive=raw['status']['is_deleted']
     if not parent_readable and not inactive: raise RuntimeError('FEISHU_PARENT_UNREADABLE')
     value={"id": identifier, "feishu_department_id": identifier, "parent_id": raw['parent_department_id'] if parent_readable else None, "name": raw["name"], "leader_user_id": raw.get('leader_user_id'), "status": "inactive" if inactive else "active", "sync_quality": "complete" if parent_readable else 'pending_verification', "is_root": False}
+    if 'leader_user_id' not in raw:
+        value.pop('leader_user_id')
+    if isinstance(raw.get('chat_id'), str):
+        value['chat_id'] = raw['chat_id']
+    if isinstance(raw.get('leaders'), list):
+        leaders = {}
+        for item in raw['leaders']:
+            if not isinstance(item, dict):
+                break
+            user_id = item.get('leaderID') or item.get('leader_id')
+            role = item.get('leaderType', item.get('leader_type'))
+            if not isinstance(user_id, str) or not user_id or type(role) is not int or role not in (1, 2):
+                break
+            leaders[user_id] = {'user_id': user_id, 'leader_type': role}
+        else:
+            value['leaders'] = sorted(leaders.values(), key=lambda leader: (leader['leader_type'], leader['user_id']))
     if not parent_readable:value['parent_unreadable']=True
     return value
 

@@ -17,7 +17,7 @@ it('展示主次负责人、群信息和可复制部门ID，关闭按钮为独�
   const user = userEvent.setup();
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   const close = vi.fn();
-  const fetcher = vi.fn(async () => envelope(details));
+  const fetcher = vi.fn(async (_url: string) => envelope(details));
   vi.stubGlobal('fetch', fetcher);
   render(<App><DepartmentDetailDrawer departmentId="d" onClose={close} /></App>);
   await screen.findByText('门店沟通群');
@@ -39,7 +39,7 @@ it('展示主次负责人、群信息和可复制部门ID，关闭按钮为独�
 });
 
 it('切换部门清除旧资料，失败可重试，关闭停止读取', async () => {
-  const fetcher = vi.fn(async () => envelope(details));
+  const fetcher = vi.fn(async (_url: string) => envelope(details));
   vi.stubGlobal('fetch', fetcher);
   const view = render(<App><DepartmentDetailDrawer departmentId="d" onClose={() => {}} /></App>);
   await screen.findByText('门店沟通群');
@@ -47,8 +47,9 @@ it('切换部门清除旧资料，失败可重试，关闭停止读取', async (
   view.rerender(<App><DepartmentDetailDrawer departmentId="next" onClose={() => {}} /></App>);
   expect(screen.queryByText('门店沟通群')).toBeNull();
   await screen.findAllByText('读取失败');
-  fetcher.mockImplementation(async () => envelope({ ...details, chat_name: null, chat_owner: null,
-    status: 'inactive', chat_status: 'unavailable', detail_warnings: ['群信息暂无权限'] }));
+  fetcher.mockImplementation(async url => url.includes('/chat?')
+    ? Response.json({ error: { message: '群信息暂无权限' } }, { status: 502 })
+    : envelope({ ...details, status: 'inactive' }));
   await userEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
   await screen.findByText('群信息暂无权限');
   expect(within(screen.getByRole('dialog')).getAllByText('暂无法读取')).toHaveLength(2);

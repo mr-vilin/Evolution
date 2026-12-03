@@ -53,7 +53,7 @@ def test_literal_mask_text_and_legacy_placeholder(sessions, legacy):
     from unittest.mock import Mock
 
     with sessions.begin() as db:
-        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete'))
+        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete', leaders=[], chat_id=''))
     deliver(sessions, 'marker', {'name': 'A'}, {'open_department_id': 'd', 'name': '已脱敏'}, 1000)
     if legacy:
         with sessions.begin() as db:
@@ -73,7 +73,7 @@ def test_worker_applies_two_renames_without_reading_latest_detail(sessions):
     from app.persistence.models import Department
     from app.sync.change_records import organization_changes
     with sessions.begin() as db:
-        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete'))
+        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete', leaders=[], chat_id=''))
     for identifier, old, new, stamp in [('z-first', 'A', 'B', 1000), ('a-second', 'B', 'C', 2000)]:
         deliver(sessions, identifier, {'name': old}, {'open_department_id': 'd', 'name': new}, stamp)
     worker = worker_for(sessions, object())
@@ -96,7 +96,7 @@ def test_conflicting_order_requires_current_detail(sessions, events, latest, exp
     from app.sync.collector import Collector
     from unittest.mock import Mock
     with sessions.begin() as db:
-        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete'))
+        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete', leaders=[], chat_id=''))
     api = Mock()
     api.detail.return_value = {'open_department_id': 'd', 'name': latest, 'parent_department_id': '0',
                                'status': {'is_deleted': False}}
@@ -236,7 +236,7 @@ def test_retry_keeps_first_evidence_and_contradictory_delete_uses_detail(session
     from app.sync.collector import Candidate
     from unittest.mock import Mock
     with sessions.begin() as db:
-        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete'))
+        db.add(Department(id='d', feishu_department_id='d', name='A', sync_quality='complete', leaders=[], chat_id=''))
     collector = Mock(spec=['event'])
     collector.event.side_effect = RuntimeError('unavailable')
     worker = worker_for(sessions, collector)
