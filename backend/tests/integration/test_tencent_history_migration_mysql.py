@@ -1,9 +1,10 @@
 """真实 MySQL 迁移回填、中文备注及任何 DDL 前的历史证据保护。"""
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 import pytest
 from app.config import get_settings
 from app.main import app
@@ -77,7 +78,18 @@ def test_upgrade_classifies_existing_old_queue_but_preserves_both_recent_months(
     monthly(client,account,frequency='manual');base=f"/admin/api/tencent/accounts/{account['id']}"
     old=client.post(base+'/cost-jobs',json={'month':'2026-08','idempotency_key':'old-first'})
     recent=client.post(base+'/cost-jobs',json={'month':'2026-09','idempotency_key':'recent-second'})
-    command.downgrade(alembic(),'0019_tencent_daily');command.upgrade(alembic(),'head')
+    command.downgrade(alembic(), '0019_tencent_daily')
+    # 0020 用 MySQL 的 UTC_TIMESTAMP() 区分近期任务，演练连接与本用例使用同一时刻。
+    timestamp = int(now.replace(tzinfo=timezone.utc).timestamp())
+    def set_migration_clock(connection, record):
+        with connection.cursor() as cursor:
+            cursor.execute("SET SESSION timestamp = %s", (timestamp,))
+
+    event.listen(Engine, "connect", set_migration_clock)
+    try:
+        command.upgrade(alembic(), 'head')
+    finally:
+        event.remove(Engine, "connect", set_migration_clock)
     seen=[]
     def observed(c,a,p):
         if a=='DescribeCostExplorerSummary':seen.append(p['BeginTime'][:7])

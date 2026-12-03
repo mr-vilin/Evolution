@@ -1,5 +1,5 @@
 """公开 seam：HTTP 配置与批次查询 → 实际月调度/worker → 独立 MySQL。"""
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from app.config import get_settings
 from app.main import app
@@ -92,6 +92,23 @@ import pytest
 from datetime import timedelta
 
 
+@pytest.fixture
+def november_monthly_account(cost_http, monkeypatch):
+    from app.tencent import cost_router
+
+    client, _, account = cost_http
+    class NovemberClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 17, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cost_router, "datetime", NovemberClock)
+        config = monthly(client, account)
+    assert config["schedule_start_month"] == "2026-09"
+    return cost_http
+
+
 def drain(worker,limit=60):
     for _ in range(limit):
         if not worker.run_once():return
@@ -145,11 +162,10 @@ def test_config_edit_cannot_reinterpret_existing_event_and_late_adjustment_is_re
     assert client.get(base+'/cost-periods/2026-10').json()['data']['total']=='12.00000000'
 
 
-def test_missed_months_merge_into_one_batch_partial_failure_keeps_recent_months_usable(cost_http):
+def test_missed_months_merge_into_one_batch_partial_failure_keeps_recent_months_usable(november_monthly_account):
     from app.tencent.cost_scheduler import TencentCostScheduler
     from app.tencent.cost_worker import TencentCostWorker
-    client,sessions,account=cost_http
-    monthly(client,account)
+    client,sessions,account=november_monthly_account
     now=datetime(2027,3,3,5,30)
     scheduler=TencentCostScheduler(sessions,app.dependency_overrides[get_settings](),now=lambda:now)
     assert scheduler.tick()==1
@@ -190,12 +206,11 @@ def test_current_gates_prevent_automatic_generation_and_claim(cost_http,gate):
     assert TencentCostWorker(sessions,app.dependency_overrides[get_settings](),transport).claim() is None
 
 
-def test_new_epoch_only_refills_real_gaps_and_never_rebinds_old_batches(cost_http):
+def test_new_epoch_only_refills_real_gaps_and_never_rebinds_old_batches(november_monthly_account):
     from app.persistence.models import DatasetState
     from app.tencent.cost_scheduler import TencentCostScheduler
     from app.tencent.cost_worker import TencentCostWorker
-    client,sessions,account=cost_http
-    monthly(client,account)
+    client,sessions,account=november_monthly_account
     now=[datetime(2026,12,3,5,30)]
     scheduler=TencentCostScheduler(sessions,app.dependency_overrides[get_settings](),now=lambda:now[0])
     assert scheduler.tick()==1
@@ -222,11 +237,10 @@ def test_two_scheduler_instances_race_on_independent_connections_and_create_one_
     jobs=client.get(f"/admin/api/tencent/accounts/{account['id']}/cost-jobs").json()['data']
     assert len([j for j in jobs if j['kind']=='batch'])==1
 
-def test_unavailable_old_gap_is_visible_but_not_reenqueued_without_bound(cost_http):
+def test_unavailable_old_gap_is_visible_but_not_reenqueued_without_bound(november_monthly_account):
     from app.tencent.cost_scheduler import TencentCostScheduler
     from app.tencent.cost_worker import TencentCostWorker
-    client,sessions,account=cost_http
-    monthly(client,account)
+    client,sessions,account=november_monthly_account
     now=[datetime(2027,3,3,5,30)]
     scheduler=TencentCostScheduler(sessions,app.dependency_overrides[get_settings](),now=lambda:now[0])
     def unavailable(credential,action,params):
@@ -349,12 +363,11 @@ def test_system_monthly_publish_rechecks_epoch_and_does_not_resurrect_old_jobs(c
     assert all(j['status']=='failed' for j in original['children'])
 
 
-def test_manual_failed_batches_do_not_spend_automatic_old_gap_budget(cost_http,monkeypatch):
+def test_manual_failed_batches_do_not_spend_automatic_old_gap_budget(november_monthly_account,monkeypatch):
     from app.tencent import cost_router
     from app.tencent.cost_scheduler import TencentCostScheduler
     from app.tencent.cost_worker import TencentCostWorker
-    client,sessions,account=cost_http
-    monthly(client,account)
+    client,sessions,account=november_monthly_account
     now=datetime(2027,3,3,5,30)
     monkeypatch.setattr(cost_router,'utcnow',lambda:now)
     def unavailable(credential,action,params):

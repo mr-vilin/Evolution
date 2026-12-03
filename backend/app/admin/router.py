@@ -120,7 +120,39 @@ def sync_job_progress(job_id: str, identity=Depends(get_admin_identity), runtime
         row = db.get(SyncJob, job_id)
         if row is None: raise HTTPException(404, {'code': 'SYNC_JOB_NOT_FOUND', 'message': '同步任务不存在'})
         from app.admin.sync_views import add_job_context
-        return {'data': add_job_context(db, [row], [_job_summary(row)])[0], 'meta': {}}
+        data = add_job_context(db, [row], [_job_summary(row)])[0]
+        data['result_revision'] = row.result_revision
+        return {'data': data, 'meta': {}}
+
+
+@router.get('/sync/jobs/{job_id}/results', summary='查询同步任务结果')
+def list_sync_job_results(
+        job_id: str, object_type: Literal['employee', 'department'] = 'employee',
+        change_type: Literal['changed', 'unchanged', 'create', 'update', 'delete'] | None = None,
+        keyword: str | None = Query(None, max_length=255), page: int = Query(1, ge=1),
+        page_size: int = Query(20, ge=1, le=100), identity=Depends(get_admin_identity),
+        runtime: Runtime = Depends(get_runtime)):
+    from app.admin.sync_views import job_result_page
+
+    with runtime.sessions() as db:
+        job = db.get(SyncJob, job_id)
+        if job is None:
+            raise HTTPException(404, {'code': 'SYNC_JOB_NOT_FOUND', 'message': '同步任务不存在'})
+        return job_result_page(db, job, object_type=object_type, change_type=change_type,
+                               keyword=keyword, page=page, page_size=page_size)
+
+
+@router.get('/sync/jobs/{job_id}/results/raw', summary='查询同步任务结果的原始记录')
+def get_sync_job_raw_results(
+        job_id: str, object_type: Literal['employee', 'department'],
+        object_id: str = Query(..., min_length=1, max_length=191), identity=Depends(get_admin_identity),
+        runtime: Runtime = Depends(get_runtime)):
+    from app.admin.sync_views import job_result_raw
+
+    with runtime.sessions() as db:
+        if db.get(SyncJob, job_id) is None:
+            raise HTTPException(404, {'code': 'SYNC_JOB_NOT_FOUND', 'message': '同步任务不存在'})
+        return {'data': job_result_raw(db, job_id, object_type, object_id), 'meta': {}}
 
 
 @router.post('/sync/jobs/{job_id}/retry', status_code=202)

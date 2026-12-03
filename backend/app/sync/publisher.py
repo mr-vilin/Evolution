@@ -201,6 +201,7 @@ class Publisher:
                 StoreAdminService._rebuild_projection(db)
                 state.data_version += 1
             if job:
+                job.result_revision += 1
                 job.success_count = db.scalar(select(func.count()).select_from(SyncJobDetail).where(SyncJobDetail.job_id == job_id, SyncJobDetail.attempt == job.attempt, SyncJobDetail.status == 'succeeded')) or 0
                 job.failure_count = db.scalar(select(func.count()).select_from(SyncJobDetail).where(SyncJobDetail.job_id == job_id, SyncJobDetail.attempt == job.attempt, SyncJobDetail.status == 'failed')) or 0
                 if final:

@@ -16,6 +16,7 @@ def test_org_table_renames_preserve_rows_and_foreign_keys(migration_database):
     names = ('dataset_state', 'pending_fact', 'sync_job', 'sync_job_detail', 'sync_staging', 'worker_lease')
     before = schema_snapshot(engine)
     with engine.connect() as db:
+        columns = {name: ', '.join(db.execute(text(f'SELECT * FROM {name} LIMIT 0')).keys()) for name in names}
         original = {name: db.execute(text(f'SELECT * FROM {name}')).all() for name in names}
     command.upgrade(config, 'head')
     assert check_schema(engine)['errors'] == []
@@ -27,7 +28,8 @@ def test_org_table_renames_preserve_rows_and_foreign_keys(migration_database):
         assert after['tables'][child]['foreign_keys'][0]['referred_table'] == 'org_sync_job'
     with engine.connect() as db:
         for name, rows in original.items():
-            assert db.execute(text(f'SELECT * FROM org_{name}')).all() == rows
+            assert db.execute(text(f'SELECT {columns[name]} FROM org_{name}')).all() == rows
+        assert db.scalar(text('SELECT result_revision FROM org_sync_job')) == 0
     command.downgrade(config, '0025_sync_schema')
     assert schema_snapshot(engine) == before
     with engine.connect() as db:

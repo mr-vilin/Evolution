@@ -3,6 +3,7 @@ import json
 import csv
 import io
 from decimal import Decimal
+from datetime import datetime, timezone
 
 from app.main import app
 from app.tencent.gateway import get_tencent_transport
@@ -47,7 +48,15 @@ def test_single_month_with_varying_filter_options_reconciles_dashboard_and_csv(c
     assert Decimal(period['total']) == Decimal(dashboard['complete_total']) == sum(map(Decimal, amounts))
 
 
-def test_dashboard_sums_local_current_months_without_cloud_requests_and_keeps_missing_null(cost_http):
+def test_dashboard_sums_local_current_months_without_cloud_requests_and_keeps_missing_null(cost_http, monkeypatch):
+    from app.tencent import cost_dashboard
+
+    class NovemberClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 17, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cost_dashboard, "datetime", NovemberClock)
     client, sessions, account = cost_http
     enable_cost(client, account)
     assert run_job(client, sessions, account, 'august', month='2026-08')['status'] == 'succeeded'

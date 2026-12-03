@@ -56,6 +56,9 @@
 
 - `POST /admin/api/sync/jobs`：`{"type":"full|subtree|reconcile","root_department_id":"..."}`，返回 202。相同活动范围返回原 `job_id` 且 `reused=true`。
 - `GET /admin/api/sync/jobs/{job_id}`：返回 `phase/status/attempt/error_code` 与 `progress={phase,departments_processed,employees_processed,departments_total,employees_total}`。未开始的计数和未知总量为 null；采集中的已处理数量来自真实候选记录，不能据此伪造百分比。阶段为 `scopes/departments/employees/collected/published/collection_failed`，后台持续持久更新。
+- `GET /admin/api/sync/jobs/{job_id}/progress` 返回基本信息、状态与进度。客户端用 `attempt`、`result_revision` 和任务结束状态判断何时更新表格。发布版本在结果批次提交时递增。
+- `GET /admin/api/sync/jobs/{job_id}/results` 使用管理员会话。支持 `object_type`（`employee` 或 `department`，默认 `employee`）、`change_type`（`changed|unchanged|create|update|delete`，省略为全部）和 `keyword`（按名称或对象 ID 包含匹配，最长 255 字符）。先筛选，再按明细 ID 顺序返回结果，仅由日志产生的对象按首条日志提交时间和 ID 追加。`page` 从 1 开始，`page_size` 默认 20、最大 100，超出末页时回到最后一页。`meta` 返回 `total`、`requested_page`、`page`、`page_size`、`object_counts`、`attempt`、`result_revision` 和 `status`。成员和部门总数覆盖本任务的完整结果。每行返回记录 ID 及 `has_raw_changes`。
+- `GET /admin/api/sync/jobs/{job_id}/results/raw` 接受 `object_type` 和 `object_id`，返回该任务及对象关联的原始变更数组，成员含部门归属记录，按提交时间和 ID 排序。服务端按当前手机号可读性处理历史值。上述三个查询在任务不存在时返回 `404 SYNC_JOB_NOT_FOUND`。
 - `POST /admin/api/sync/jobs/{job_id}/retry`：仅失败任务可重试，返回 202；其他状态或同范围已有活动任务返回 409。
 
 worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、任务租约世代与发布事务防止过期 worker 覆盖数据。失败采集最多自动执行五次，间隔从 30 秒开始指数退避；达到上限后可由管理接口重试。所有全量任务均回查旧对象，子树任务也回查先前子树内已移动对象；缺失或不可读的详情保留旧事实并标记 `pending_verification`，不猜测离职或删除。

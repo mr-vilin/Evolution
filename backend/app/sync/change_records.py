@@ -1,7 +1,7 @@
 """从已提交的组织同步审计事实生成面向管理员的对象变更记录。"""
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.persistence.models import ChangeLog, Department, Employee, EmployeeDepartment, EventInbox, LoginIdentity, SyncJob
 from app.directory.mobile_visibility import protect_employee_history
@@ -46,7 +46,7 @@ def _relation_values(data):
     return {}
 
 
-def _membership_snapshots(db, employee_ids):
+def _membership_snapshots(db, employee_ids, *, since=None):
     # Reverse the logged relation changes, using full snapshots whenever available.
     if not employee_ids:
         return {}
@@ -55,11 +55,11 @@ def _membership_snapshots(db, employee_ids):
         current[relation.employee_id][relation.department_id] = (
             '主部门' if relation.is_primary else '所属部门') if relation.is_active else '归属已失效'
     snapshots = {}
-    logs = db.scalars(select(ChangeLog).where(
-        ChangeLog.object_type == 'membership', ChangeLog.source == 'feishu',
-        ChangeLog.object_id.in_(employee_ids),
-    ).order_by(ChangeLog.committed_at.desc(), ChangeLog.id.desc()))
-    for log in logs:
+    stmt = select(ChangeLog).where(ChangeLog.object_type == 'membership', ChangeLog.source == 'feishu',
+                                   ChangeLog.object_id.in_(employee_ids))
+    if since is not None:
+        stmt = stmt.where(ChangeLog.committed_at >= since)
+    for log in db.scalars(stmt.order_by(ChangeLog.committed_at.desc(), ChangeLog.id.desc())):
         before, after = log.before_data or {}, log.after_data or {}
         old, new = _relation_values(before), _relation_values(after)
         latest = new if 'relations' in after else {**current[log.object_id], **new}
@@ -70,6 +70,16 @@ def _membership_snapshots(db, employee_ids):
         snapshots[log.id] = (previous, latest)
         current[log.object_id] = previous
     return snapshots
+
+
+def _record_membership_snapshots(db, logs):
+    membership = [log for log in logs if log.object_type == 'membership']
+    if not membership:
+        return {}
+    if all('relations' in (log.before_data or {}) and 'relations' in (log.after_data or {}) for log in membership):
+        return {log.id: (_relation_values(log.before_data), _relation_values(log.after_data)) for log in membership}
+    return _membership_snapshots(db, {log.object_id for log in membership},
+                                 since=min(log.committed_at for log in membership))
 
 
 def _department_change(logs, snapshots, departments, fields):
@@ -200,9 +210,20 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, reco
     kinds = ('employee', 'membership') if object_type == 'employee' else ('department',)
     stmt = select(ChangeLog).where(ChangeLog.source == 'feishu', ChangeLog.object_type.in_(kinds))
     if record_id is not None:
-        # 先限定对象，再合并同次提交中的原始日志，避免截断一条记录的字段差异。
-        target_object = select(ChangeLog.object_id).where(ChangeLog.id == record_id).scalar_subquery()
-        stmt = stmt.where(ChangeLog.object_id == target_object)
+        target = db.get(ChangeLog, record_id)
+        if target is None or target.source != 'feishu' or target.object_type not in kinds:
+            return {'data': [], 'meta': {'total': 0, 'page': page, 'page_size': page_size}}
+        stmt = stmt.where(ChangeLog.object_id == target.object_id)
+        if target.publication_id:
+            stmt = stmt.where(ChangeLog.publication_id == target.publication_id)
+            if target.job_id is not None:
+                stmt = stmt.where(ChangeLog.job_id == target.job_id)
+        elif target.job_id:
+            # 发布标识上线前，使用同任务、同提交时间的历史归并规则。
+            stmt = stmt.where(ChangeLog.job_id == target.job_id, ChangeLog.committed_at == target.committed_at,
+                              or_(ChangeLog.publication_id.is_(None), ChangeLog.publication_id == ''))
+        else:
+            stmt = stmt.where(ChangeLog.id == target.id)
     if object_id:
         stmt = stmt.where(ChangeLog.object_id == object_id)
     if event_id:
@@ -216,9 +237,23 @@ def organization_changes(db, *, object_type, object_id=None, event_id=None, reco
 
     model = Employee if object_type == 'employee' else Department
     object_ids = {key[1] for key in batches}
-    snapshots = _membership_snapshots(db, object_ids) if object_type == 'employee' else {}
     names = dict(db.execute(select(model.id, model.name).where(model.id.in_(object_ids))).all()) if object_ids else {}
-    departments = dict(db.execute(select(Department.id, Department.name)).all())
+    department_query = select(Department.id, Department.name)
+    snapshots = {}
+    if record_id is None:
+        if object_type == 'employee':
+            snapshots = _membership_snapshots(db, object_ids)
+    else:
+        record_logs = next((logs for logs in batches.values() if logs[-1].id == record_id), [])
+        if object_type == 'employee':
+            snapshots = _record_membership_snapshots(db, record_logs)
+        department_ids = {identifier for before, after in snapshots.values() for identifier in before.keys() | after.keys()}
+        for log in record_logs:
+            for value in (log.before_data or {}, log.after_data or {}):
+                department_ids.update(_relation_values(value) if log.object_type == 'membership' else
+                                      (value[key] for key in ('parent_id', 'primary_department_id') if value.get(key)))
+        department_query = department_query.where(Department.id.in_(department_ids))
+    departments = dict(db.execute(department_query).all())
     job_ids = {log.job_id for logs in batches.values() for log in logs if log.job_id}
     jobs = {job.id: job for job in db.scalars(select(SyncJob).where(SyncJob.id.in_(job_ids)))} if job_ids else {}
     actor_names = {actor: _executor(db, actor) for actor in {job.requested_by for job in jobs.values()}}
