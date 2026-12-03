@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Space, Tag, Tooltip } from 'antd';
 import { useResource } from '../services/useResource';
+import type { DepartmentItem } from './ChangeDepartments';
 import { EventConnectionStatus, formatTableTime } from './SyncPresentation';
 
 export const eventTypes: Record<string, string> = {
@@ -34,6 +35,7 @@ export interface FeishuEvent {
 }
 
 export interface FeishuEventDetail extends FeishuEvent {
+  department_change?: { before: DepartmentItem[]; after: DepartmentItem[] } | null;
   people?: Record<'user_id' | 'open_id', Record<string, { name: string; avatar_url?: string | null }>>;
   field_labels?: Record<string, string>;
   format_version?: number;

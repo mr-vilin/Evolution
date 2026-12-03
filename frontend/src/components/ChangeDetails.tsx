@@ -1,10 +1,10 @@
 import { leaderList } from './ChangePeople';
-import { Avatar, Space, Table, Tag } from 'antd';
+import { Avatar, Table } from 'antd';
 import { UserOutlined } from '@ant-design/icons';
+import { ChangeDepartments, type DepartmentItem } from './ChangeDepartments';
 import { EmployeeIdentity } from './EmployeeIdentity';
 import type { RawRecord } from './RawChangeDiff';
 
-interface DepartmentItem { id: string; name: string; primary: boolean }
 interface PersonSummary { name: string; avatar_url?: string | null }
 interface Difference {
   field: string; label?: string; before: unknown; after: unknown;
@@ -36,15 +36,6 @@ function displayValue(field: string, value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-function departmentValue(value: unknown, accent: boolean) {
-  const departments = (value ?? []) as DepartmentItem[];
-  if (!departments.length) return <span style={accent ? { color: 'var(--app-accent)' } : undefined}>-</span>;
-  return <Space size={[8, 4]} separator={<span aria-hidden="true">/</span>} wrap>{departments.map(department => <Space key={department.id} size={4}>
-    <span style={accent ? { color: 'var(--app-accent)' } : undefined}>{department.name}</span>
-    {department.primary && <Tag variant="filled" style={accent ? { color: 'var(--app-primary)' } : undefined}>主部门</Tag>}
-  </Space>)}</Space>;
-}
-
 export function ChangeDetails({ record }: { record: OrganizationChange }) {
   const rows = [...record.changes.filter(change => !change.field.startsWith('membership:') && change.field !== 'primary_department_id'),
     ...(record.department_change ? [record.department_change] : [])];
@@ -54,7 +45,7 @@ export function ChangeDetails({ record }: { record: OrganizationChange }) {
   function value(difference: Difference, side: 'before' | 'after') {
     const current = difference[side];
     if (difference.field === 'leaders') return leaderList(current, { user_id: record.leader_people ?? {}, open_id: {} });
-    if (difference.field === 'departments') return departmentValue(current, side === 'after');
+    if (difference.field === 'departments') return <ChangeDepartments departments={(current ?? []) as DepartmentItem[]} accent={side === 'after'} />;
     if (difference.field === 'avatar_url' && typeof current === 'string' && current.trim()) {
       return <Avatar size={24} src={current} icon={<UserOutlined />} alt={side === 'before' ? '变更前头像' : '变更后头像'} />;
     }

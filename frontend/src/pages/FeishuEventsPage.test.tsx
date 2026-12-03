@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import FeishuEventsPage from './FeishuEventsPage';
 import FeishuEventDetailPage from './FeishuEventDetailPage';
 import LogsPage from './LogsPage';
+import type { FeishuEventDetail } from '../components/FeishuEventPresentation';
 
 beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -18,9 +19,11 @@ const event = {
   status: 'succeeded', attempts: 1, received_at: '2026-11-28T01:00:00Z', error_code: null,
 };
 const payload = { header: { create_time: '1795827600000' }, event: {
-  old_object: { leader_user_id: null, leaders: [], order: 0, status: { a: true, b: false }, removed: false },
+  old_object: { leader_user_id: null, leaders: [], order: 0, status: { a: true, b: false }, removed: false,
+    avatar: { avatar_72: 'https://example.test/old.png' } },
   object: { leader_user_id: 'ou-one', leaders: [{ leader_type: 2, leader_id: 'ou-two' },
-    { leaderType: 1, leaderID: 'ou-one' }], order: 2, status: { b: false, a: true }, added: 'after-only' },
+    { leaderType: 1, leaderID: 'ou-one' }], order: 2, status: { b: false, a: true }, added: 'after-only',
+    avatar: { avatar_72: '', avatar_240: 'https://example.test/current.png' } },
 } };
 const record = {
   id: 1, object_type: 'employee', object_id: 'u1', object_name: '事件员工',
@@ -29,7 +32,7 @@ const record = {
   raw_records: [{ id: 1, object_type: 'employee', before: { job_title: '专员' }, after: { job_title: '主管' } }],
 };
 
-function setup(initialPath: string, detailState?: 'empty' | 'failed') {
+function setup(initialPath: string, detailState?: 'empty' | 'failed', detailOverrides?: Partial<FeishuEventDetail>) {
   const paths: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
     paths.push(url);
@@ -42,6 +45,7 @@ function setup(initialPath: string, detailState?: 'empty' | 'failed') {
       error_code: 'PENDING_VERIFICATION', processing: { method: 'detail' }, payload: detailState === 'empty' ? {} : payload, format_version: 2,
       field_labels: { leader_user_id: '主负责人', order: '同级部门排序', leaders: '负责人名单' },
       people: { user_id: {}, open_id: { 'ou-one': { name: '主负责人甲', avatar_url: 'https://example.test/a.png' } } },
+      ...detailOverrides,
     }, meta: {} });
     if (url.startsWith('/admin/api/sync/events?')) return Response.json({ data: [event], meta: { total_count: 1 } });
     if (params.get('object_type') === 'department') {
@@ -78,6 +82,10 @@ it('从变更记录跳转，按旧字段展示差异并查看完整载荷', asyn
   expect(changes.getByText('同级部门排序').closest('tr')?.textContent).toBe('同级部门排序02');
   expect(changes.getByText('removed').closest('tr')?.textContent).toBe('removedfalse-');
   expect(changes.getByText('负责人名单').closest('tr')?.textContent).toBe('负责人名单-主负责人甲主ou-two');
+  const avatar = within(changes.getByText('avatar').closest('tr')!);
+  expect(avatar.getByRole('img', { name: '事件前头像' }).getAttribute('src')).toBe('https://example.test/old.png');
+  expect(avatar.getByRole('img', { name: '事件后头像' }).getAttribute('src')).toBe('https://example.test/current.png');
+  expect(avatar.queryByText(/https:\/\//)).toBeNull();
   fireEvent.focus(screen.getByLabelText('查看错误编码'));
   await screen.findByText('PENDING_VERIFICATION');
   fireEvent.click(screen.getByRole('button', { name: '查看事件载荷' }));
@@ -112,6 +120,59 @@ it('列表展开按需读取同一事件变化', async () => {
   fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
   expect(await screen.findByText('负责人名单')).toBeTruthy();
   expect(screen.queryByText('基本信息')).toBeNull();
+});
+
+it.each(['/feishu-events', '/feishu-events/event-1'])('成员部门在 %s 合并显示前后名称与主部门', async path => {
+  setup(path, undefined, {
+    event_type: 'contact.user.updated_v3',
+    payload: { event: {
+      old_object: { orders: [{ department_id: 'od-z', is_primary_dept: true }], department_ids: ['od-z', 'od-a'] },
+      object: { orders: [{ department_id: 'od-a', is_primary_dept: true }], department_ids: ['od-z', 'od-a', 'od-x'] },
+    } },
+    field_labels: { departments: '部门', orders: '部门归属及主部门', department_ids: '所属部门' },
+    department_change: {
+      before: [{ id: 'od-z', name: 'Z 门店', primary: true }, { id: 'od-a', name: 'A 门店', primary: false }],
+      after: [{ id: 'od-a', name: 'A 门店', primary: true }, { id: 'od-x', name: '新增门店', primary: false },
+        { id: 'od-z', name: 'Z 门店', primary: false }],
+    },
+  });
+  if (path === '/feishu-events') {
+    await screen.findByText('测试员工');
+    fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+  }
+  const changes = within((await screen.findByRole('columnheader', { name: '事件前' })).closest('table')!);
+  const cells = within(changes.getByRole('cell', { name: '部门' }).closest('tr')!).getAllByRole('cell');
+  expect(cells[1].textContent).toBe('Z 门店主部门/A 门店');
+  expect(cells[2].textContent).toBe('A 门店主部门/新增门店/Z 门店');
+  expect(changes.getAllByRole('row')).toHaveLength(2);
+});
+
+it('成员新增的列表展开显示新增字段和头像', async () => {
+  setup('/feishu-events', undefined, {
+    event_type: 'contact.user.created_v3',
+    payload: { event: { object: {
+      name: '新成员甲',
+      avatar: { avatar_72: 'https://example.test/new-member.png', avatar_origin: 'https://example.test/full.png' },
+    } } },
+    field_labels: { name: '名称', avatar: '头像' },
+  });
+  await screen.findByText('测试员工');
+  fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+  const name = await screen.findByText('新成员甲');
+  expect(name.closest('tr')?.textContent).toBe('名称-新成员甲');
+  const avatar = within(screen.getByText('头像').closest('tr')!);
+  expect(avatar.getByText('-')).toBeTruthy();
+  expect(avatar.getByRole('img', { name: '事件后头像' }).getAttribute('src')).toBe('https://example.test/new-member.png');
+});
+
+it('部门新增详情对比保留有效的零值和布尔值', async () => {
+  setup('/feishu-events/event-1', undefined, {
+    event_type: 'contact.department.created_v3',
+    payload: { event: { object: { order: 0, is_root: false } } },
+  });
+  const changes = within((await screen.findByRole('columnheader', { name: '事件前' })).closest('table')!);
+  expect(changes.getByText('同级部门排序').closest('tr')?.textContent).toBe('同级部门排序-0');
+  expect(changes.getByText('is_root').closest('tr')?.textContent).toBe('is_root-false');
 });
 
 it.each([['empty', '暂无可展示的字段变化'], ['failed', '事件读取失败']] as const)(
