@@ -68,13 +68,13 @@ class OrganizationService:
             people = self._summary_people(department_id)
             if department_id != '0':
                 departments = departments.where(Department.id.in_(select(scope.c.id)))
-            facts = people.subquery()
-            counts = db.execute(select(
+            status = self._display_status()
+            counts = db.execute(people.with_only_columns(
                 func.count().label('employee_count'),
-                func.count(case((facts.c.is_activated.is_(False), 1))).label('unactivated_count'),
-                func.count(case((facts.c.is_unjoin.is_(True), 1))).label('unjoin_count'),
-                func.count(case((facts.c.is_resigned.is_(True), 1))).label('resigned_count'),
-            ).select_from(facts)).mappings().one()
+                func.count(case((status == 'unactivated', 1))).label('unactivated_count'),
+                func.count(case((status == 'unjoin', 1))).label('unjoin_count'),
+                func.count(case((status == 'resigned', 1))).label('resigned_count'),
+            )).mappings().one()
             member_count = db.scalar(select(func.count()).select_from(self._members(department_id, True).subquery()))
             return {'department_id': department_id, 'department_count': db.scalar(departments), **dict(counts),
                     'member_count': member_count, 'members_limited': member_count > 20}, self.reads._meta(state)
@@ -133,9 +133,7 @@ class OrganizationService:
             if view_status == 'none':
                 stmt = self._members(department_id, include_descendants)
             else:
-                fact = {'unactivated': Employee.is_activated.is_(False), 'unjoin': Employee.is_unjoin.is_(True),
-                        'resigned': Employee.is_resigned.is_(True)}[view_status]
-                stmt = self._summary_people(department_id).where(fact)
+                stmt = self._summary_people(department_id).where(self._display_status() == view_status)
             account_counts = self._account_counts(db, self._members(department_id, scope_descendants))
             if keyword:
                 stmt = stmt.where(or_(Employee.name.contains(keyword, autoescape=True),
