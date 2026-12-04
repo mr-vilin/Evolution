@@ -91,3 +91,67 @@ def test_raw_json_address_and_admin_boundaries(client):
     del app.dependency_overrides[get_admin_identity]
     for path in ('authorizations', 'history'):
         assert client.get('/admin/api/jd/' + path).status_code == 401
+
+
+@pytest.mark.parametrize(('fields', 'expected'), [
+    ({}, 'appkey 缺失'),
+    ({'appKey': 'private-value'}, 'appKey(string)'),
+    ({'APP_KEY': 123}, 'APP_KEY(number)'),
+    ({'appId': False}, 'appId(boolean)'),
+    ({'appkey': None}, 'appkey(null)，要求 string'),
+    ({'appkey': {'nested': 'private-value'}}, 'appkey(object)，要求 string'),
+    ({'appkey': []}, 'appkey(array)，要求 string'),
+    ({'appkey': ''}, 'appkey(string)，空字符串'),
+    ({'appkey': '  '}, 'appkey(string)，全为空白'),
+    ({'appkey': 'private-value '}, 'appkey(string)，首尾含空白'),
+    ({'appkey': 'a' * 192}, 'appkey(string)，长度 192 超过 191'),
+    ({'appkey': 'private:value'}, 'appkey(string)，含不允许的字符'),
+])
+def test_appkey_failure_diagnostics(client, caplog, fields, expected):
+    row = item()
+    del row['appkey']
+    row.update(fields)
+    row['private-field-name'] = 'private-value'
+    response = push(client, row)
+    assert response.status_code == 400
+    assert response.json()['msg'] == '缺失或格式无效的字段：appkey'
+    failure, = client.get('/admin/api/jd/history').json()['data']
+    assert expected in failure['reason']
+    assert failure['request_id'] == response.headers['X-Request-ID']
+    assert failure['request_id'] in caplog.text and expected in caplog.text
+    assert len(failure['reason']) <= 160
+    for secret in ['private-value', 'private-field-name', 'sample-token-original', 'demo-secret']:
+        assert secret not in caplog.text + failure['reason'] + response.text
+    assert client.get('/admin/api/jd/authorizations').json()['data'] == []
+
+
+@pytest.mark.parametrize(('content_type', 'body', 'status'), [
+    ('application/json', json.dumps([item(), item(venderId='22')], indent=2).encode(), 200),
+    ('application/x-www-form-urlencoded', b'token=%7b%22appKey%22%3a%22A%2bB%22%7d', 400),
+    ('application/json', b'\xff invalid JSON', 400),
+])
+def test_raw_body_roundtrips_per_request(client, sqlite_sessions, content_type, body, status):
+    from app.persistence.models import JdPushBody
+    from sqlalchemy import select
+
+    url = '/callbacks/jd/token/test-receiver-key-32-characters-long'
+    response = client.post(url, headers={'content-type': content_type}, content=body)
+    assert response.status_code == status
+    with sqlite_sessions() as db:
+        saved, = db.scalars(select(JdPushBody)).all()
+        assert saved.raw_body == body
+        assert saved.request_id == response.headers['X-Request-ID']
+    rows = client.get('/admin/api/jd/history').json()['data']
+    assert rows and all(r['request_id'] == saved.request_id and 'raw_body' not in r for r in rows)
+
+
+def test_raw_body_excludes_wrong_address_and_incomplete_oversize_request(client, sqlite_sessions):
+    from app.jd_tokens import MAX_BODY
+    from app.persistence.models import JdPushBody
+    from sqlalchemy import select
+
+    assert client.post('/callbacks/jd/token/unknown', json=item()).status_code == 404
+    response = client.post('/callbacks/jd/token/test-receiver-key-32-characters-long', content=b'x' * (MAX_BODY + 1))
+    assert response.status_code == 400
+    with sqlite_sessions() as db:
+        assert db.scalar(select(JdPushBody)) is None
