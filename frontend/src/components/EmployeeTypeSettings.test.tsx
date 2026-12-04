@@ -14,36 +14,60 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('回显当前 code 对照，支持增删改且仅提交人员类型配置', async () => {
+const button = (name: string) => screen.getByRole('button', { name });
+
+it('默认按行显示已保存的类型，只提交当前行', async () => {
   render(<App><EmployeeTypeSettings /></App>);
-  expect(await screen.findByDisplayValue('正式')).toBeTruthy();
-  fireEvent.change(screen.getByDisplayValue('正式'), { target: { value: ' 全职人员 ' } });
-  fireEvent.click(screen.getByRole('button', { name: '删除第 2 行' }));
-  fireEvent.click(screen.getByRole('button', { name: '新增一行' }));
-  fireEvent.change(screen.getAllByLabelText('类型代码（code）')[1], { target: { value: '9' } });
-  fireEvent.change(screen.getAllByLabelText('显示名称')[1], { target: { value: '兼职人员' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存成员类型' }));
+  expect(await screen.findByText('正式')).toBeTruthy();
+  expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+  fireEvent.click(button('编辑 1'));
+  fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: ' 全职人员 ' } });
+  fireEvent.click(button('保存 1'));
   await waitFor(() => expect(request).toHaveBeenLastCalledWith('/admin/api/settings/custom-attrs', {
-    method: 'PUT', body: { employee_type_options: { '1': '全职人员', '9': '兼职人员' } },
+    method: 'PUT', body: { employee_type_options: { '1': '全职人员', '8': '盟友' }, previous_employee_type_options: { '1': '正式', '8': '盟友' } },
   }));
 });
 
-it('拒绝重复代码并将错误定位到字段', async () => {
+it('重复代码按字段提示，取消后恢复原值', async () => {
   render(<App><EmployeeTypeSettings /></App>);
-  await screen.findByDisplayValue('盟友');
-  fireEvent.change(screen.getByDisplayValue('8'), { target: { value: ' 1 ' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存成员类型' }));
-  expect((await screen.findAllByText('类型代码不能重复')).length).toBeGreaterThan(0);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑 8' }));
+  fireEvent.change(screen.getByLabelText('类型代码'), { target: { value: ' 1 ' } });
+  fireEvent.click(button('保存 8'));
+  expect(await screen.findByText('类型代码不能重复')).toBeTruthy();
+  fireEvent.click(button('取消 8'));
+  expect(screen.getByText('盟友')).toBeTruthy();
   expect(vi.mocked(request).mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0);
 });
 
 it('保存失败保留填写内容并允许重试', async () => {
   render(<App><EmployeeTypeSettings /></App>);
-  await screen.findByDisplayValue('正式');
-  fireEvent.change(screen.getByDisplayValue('正式'), { target: { value: '我的名称' } });
+  fireEvent.click(await screen.findByRole('button', { name: '编辑 1' }));
+  fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: '我的名称' } });
   vi.mocked(request).mockRejectedValueOnce(new Error('保存暂不可用'));
-  fireEvent.click(screen.getByRole('button', { name: '保存成员类型' }));
+  fireEvent.click(button('保存 1'));
   expect(await screen.findByText('保存暂不可用')).toBeTruthy();
   expect(screen.getByDisplayValue('我的名称')).toBeTruthy();
-  expect(screen.getByRole('button', { name: '保存成员类型' }).hasAttribute('disabled')).toBe(false);
+  expect(button('保存 1').hasAttribute('disabled')).toBe(false);
+});
+
+it('新增、改键及确认删除各自只修改选中的记录', async () => {
+  let labels: Record<string, string> = { '1': '正式' };
+  vi.mocked(request).mockImplementation(async (_path, options) => {
+    if (options?.method === 'PUT') labels = (options.body as { employee_type_options: typeof labels }).employee_type_options;
+    return { data: { employee_type_options: labels }, meta: {} };
+  });
+  render(<App><EmployeeTypeSettings /></App>);
+  fireEvent.click(await screen.findByRole('button', { name: '新增一行' }));
+  fireEvent.change(screen.getByLabelText('类型代码'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: '实习' } });
+  fireEvent.click(button('保存 新增行'));
+  fireEvent.click(await screen.findByRole('button', { name: '编辑 2' }));
+  fireEvent.change(screen.getByLabelText('类型代码'), { target: { value: '3' } });
+  fireEvent.click(button('保存 2'));
+  fireEvent.click(await screen.findByRole('button', { name: '删除 3' }));
+  expect(await screen.findByText('确认删除「3」对应的「实习」？')).toBeTruthy();
+  expect(labels).toEqual({ '1': '正式', '3': '实习' });
+  fireEvent.click(screen.getByRole('button', { name: /^删\s*除$/ }));
+  await waitFor(() => expect(labels).toEqual({ '1': '正式' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '删除 3' })).toBeNull());
 });

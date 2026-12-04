@@ -1,0 +1,48 @@
+.ant-pro-layout .page-heading.config-center h1 {
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+}
+.config-center .ant-pro-page-container-content,
+.config-label, .config-unit {
+  color: var(--app-muted);
+}
+.config-setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 148px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 16px;
+  padding-block: 8px;
+  line-height: 22px;
+}
+.config-label { font-size: 14px; }
+.config-minutes-input { display: flex; align-items: center; gap: 4px; }
+.config-unit { font-size: 12px; line-height: 20px; }
+.config-setting-row .ant-form-item, .config-mapping-table .ant-form-item { margin: 0; }
+.config-actions { margin-top: 8px; }
+.config-mapping-panel { margin-top: 16px; }
+.config-mapping-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-bottom: 16px;
+}
+.config-mapping-table :is(th, td) {
+  text-align: start;
+  vertical-align: middle;
+  padding: 8px;
+  border-bottom: 1px solid var(--app-line);
+  overflow-wrap: anywhere;
+}
+.config-mapping-table th {
+  font-weight: 600;
+  background: var(--color-fill-alter);
+}
+.config-mapping-table th:last-child { width: 96px; }
+.config-mapping-table tbody tr:hover { background: var(--color-fill-alter); }
+@media (max-width: 480px) {
+  .ant-pro-layout .ant-pro-layout-content:has(.config-center) { padding-inline: 16px; }
+  .config-center .ant-card-body { padding: 16px; }
+  .config-setting-row { grid-template-columns: 112px minmax(0, 1fr); gap: 8px; }
+  .config-setting-row .ant-picker { max-width: 100%; }
+}
