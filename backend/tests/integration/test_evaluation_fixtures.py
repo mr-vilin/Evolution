@@ -132,6 +132,8 @@ def test_reset_clears_all_runtime_audit_identity_and_self_referencing_rows(evalu
     seed_case(factory, load_case(CASES / 'ORG_AGENT_READ_PRIMARY_STORE.yaml'))
     now = datetime(2026, 10, 15)
     with factory.begin() as db:
+        db.add(m.JdAuthorization(scope='jd-scope', appkey='test-app', vender_id='1', created_ms=1, expires_ms=2, ciphertext='fixture'))
+        db.add(m.JdPushRecord(request_id='test-push', received_ms=1, result='failed'))
         db.add(m.TenantToken(scope='test-scope', expires_at=0))
         db.add(m.SyncJob(id='test-job', type='reconcile', requested_by='eval', status='failed', create_time=now, update_time=now))
         db.flush()

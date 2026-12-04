@@ -23,6 +23,7 @@ from .services import ReadService
 from .admin.router import router as admin_router
 from .capabilities.router import router as capability_router
 from .capabilities.errors import CapabilityError
+from .jd_tokens import router as jd_router
 from .version import product_build_info
 from .initialization.router import router as initialization_router
 from .initialization.validation import InitializationFailure
@@ -35,6 +36,7 @@ from .tencent.cost_dashboard import router as tencent_dashboard_router
 
 
 app = FastAPI(title="Evolution", version="1.0.0")
+app.include_router(jd_router)
 app.include_router(tencent_router)
 app.include_router(tencent_cost_router)
 app.include_router(tencent_balance_router)
@@ -77,7 +79,7 @@ async def http_error_handler(request: Request, exc: HTTPException):
 @app.exception_handler(SQLAlchemyError)
 async def database_error_handler(request: Request, exc: SQLAlchemyError):
     # 不序列化或记录异常原文，原文可能包含 SQL、参数和数据库地址。
-    log.error("数据库操作失败 path=%s error_type=%s", request.url.path, type(exc).__name__)
+    log.error("数据库操作失败 path=%s error_type=%s", getattr(request.scope.get("route"), "path", "unknown"), type(exc).__name__)
     unavailable=isinstance(exc,(OperationalError,InterfaceError,DisconnectionError,SQLTimeoutError))
     return error('DATABASE_UNAVAILABLE' if unavailable else 'DATABASE_ERROR','数据库暂时不可用' if unavailable else '数据库操作失败',503 if unavailable else 500)
 
