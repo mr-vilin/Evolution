@@ -1,0 +1,93 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings, get_settings
+from app.dependencies import get_admin_identity, get_runtime
+from app.main import app
+
+
+@pytest.fixture
+def client(sqlite_sessions):
+    saved = app.dependency_overrides.copy()
+    app.dependency_overrides[get_runtime] = lambda: SimpleNamespace(sessions=sqlite_sessions)
+    app.dependency_overrides[get_admin_identity] = lambda: object()
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        session_secret='test-encryption', jd_callback_key='test-receiver-key-32-characters-long')
+    try:
+        with TestClient(app) as http:
+            yield http
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved)
+
+
+def item(**changes):
+    return dict(appkey='app-A', venderId='3600000', appsecert='demo-secret', invokeId='123',
+                time='1762175305995', expires_in='31104000', token='sample-token-original') | changes
+
+
+def push(client, *items):
+    return client.post('/callbacks/jd/token/test-receiver-key-32-characters-long', data={'token': json.dumps({'token': [json.dumps(i) for i in items]})})
+
+
+def test_push_then_read_masked_authorization(client):
+    response = push(client, item())
+    assert response.status_code == 200
+    assert response.json() == {'code': '0', 'msg': 'success', 'data': ''}
+    response = client.get('/admin/api/jd/authorizations')
+    row, = response.json()['data']
+    assert row['appkey'] == 'app-A' and row['vender_id'] == '3600000'
+    assert row['expires_ms'] == 1793279305995
+    assert 'sample-token-original' not in response.text and 'demo-secret' not in response.text
+
+
+def test_newer_wins_and_history_counts_every_delivery(client):
+    for changes in ({}, {}, {'token': 'conflict'}, {'time': '1'}, {'time': '1762175305996', 'token': 'newer'}):
+        assert push(client, item(**changes)).status_code == 200
+    assert push(client, item(appkey='app-B'), item(venderId='22')).status_code == 200
+    rows = client.get('/admin/api/jd/authorizations').json()['data']
+    assert len(rows) == 3
+    original = next(row for row in rows if (row['appkey'], row['vender_id']) == ('app-A', '3600000'))
+    history = client.get('/admin/api/jd/history', params={'scope': original['scope']}).json()
+    assert [r['result'] for r in history['data']] == ['updated', 'stale', 'conflict', 'duplicate', 'created']
+    assert len({r['request_id'] for r in history['data']}) == 5
+    assert original['created_ms'] == 1762175305996
+
+
+def test_invalid_batch_preserves_current_and_records_safe_failure(client):
+    assert push(client, item()).status_code == 200
+    invalid = item()
+    del invalid['expires_in']
+    response = push(client, item(time='1762175305997'), invalid)
+    assert response.status_code == 400
+    rows = client.get('/admin/api/jd/authorizations').json()['data']
+    assert rows[0]['created_ms'] == 1762175305995
+    history = client.get('/admin/api/jd/history')
+    failure, original = history.json()['data']
+    assert failure['result'] == 'failed' and failure['position'] == 2
+    assert response.headers['X-Request-ID'] == failure['request_id']
+    assert failure['created_ms'] == 1762175305995
+    assert 'expires_in' in failure['reason']
+    assert 'sample-token-original' not in history.text and 'demo-secret' not in history.text
+
+
+def test_all_invalid_items_are_visible(client):
+    first, second = item(), item()
+    del first['appkey']
+    del second['time']
+    assert push(client, first, second).status_code == 400
+    rows = sorted(client.get('/admin/api/jd/history').json()['data'], key=lambda r: r['position'])
+    assert [r['position'] for r in rows] == [1, 2]
+    assert rows[0]['vender_id'] == '3600000' and rows[0]['created_ms'] == 1762175305995
+    assert rows[1]['appkey'] == 'app-A' and rows[1]['request_id'] == rows[0]['request_id']
+
+
+def test_raw_json_address_and_admin_boundaries(client):
+    assert client.post('/callbacks/jd/token/unknown', json=item()).status_code == 404
+    assert client.post('/callbacks/jd/token/test-receiver-key-32-characters-long', json=item()).status_code == 200
+    del app.dependency_overrides[get_admin_identity]
+    for path in ('authorizations', 'history'):
+        assert client.get('/admin/api/jd/' + path).status_code == 401

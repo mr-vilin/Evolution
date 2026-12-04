@@ -37,6 +37,32 @@ class Base(DeclarativeBase):
     pass
 
 
+class JdAuthorization(Base):
+    __tablename__ = 'jd_authorization'
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True, comment='应用和商家标识的区分大小写组合摘要')
+    appkey: Mapped[str] = mapped_column(String(191), comment='京东应用标识')
+    vender_id: Mapped[str] = mapped_column(String(191), comment='京东商家标识')
+    created_ms: Mapped[int] = mapped_column(BigInteger, comment='京东签发时间毫秒')
+    expires_ms: Mapped[int] = mapped_column(BigInteger, comment='京东授权到期时间毫秒')
+    ciphertext: Mapped[str] = mapped_column(Text, comment='当前授权令牌的认证加密密文')
+    __table_args__ = _table_args('京东应用商家当前授权')
+
+
+class JdPushRecord(Base):
+    __tablename__ = 'jd_push_record'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment='推送明细流水号')
+    request_id: Mapped[str] = mapped_column(String(32), comment='服务端生成的单次接收编号')
+    position: Mapped[int | None] = mapped_column(Integer, comment='推送中从一开始的条目序号，报文错误时为空')
+    scope: Mapped[str | None] = mapped_column(String(64), comment='识别到的应用和商家组合摘要')
+    appkey: Mapped[str | None] = mapped_column(String(191), comment='识别到的京东应用标识')
+    vender_id: Mapped[str | None] = mapped_column(String(191), comment='识别到的京东商家标识')
+    created_ms: Mapped[int | None] = mapped_column(BigInteger, comment='京东签发时间毫秒')
+    received_ms: Mapped[int] = mapped_column(BigInteger, comment='本次接收时间毫秒')
+    result: Mapped[str] = mapped_column(String(24), comment='首次、更新、重复、旧推送、冲突或失败')
+    reason: Mapped[str | None] = mapped_column(String(160), comment='脱敏后的处理失败原因')
+    __table_args__ = (Index('ix_jd_push_scope_id', 'scope', 'id'), _table_args('京东授权推送处理历史'))
+
+
 class OAuthState(Base):
     __tablename__ = "oauth_state"
     digest: Mapped[str] = mapped_column(String(64), primary_key=True, comment="OAuth 状态摘要")

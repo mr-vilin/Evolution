@@ -41,7 +41,7 @@ export const layout: RunTimeLayoutConfig = () => {
       const organization = items.filter(item => ['/organization', '/sync', '/feishu-events', '/logs', '/organization-config'].includes(item.path ?? '') || item.path?.startsWith('/employees/') || item.path?.startsWith('/sync/jobs/') || item.path?.startsWith('/feishu-events/'));
       const stores = items.filter(item => item.path === '/stores');
       const tencent = items.filter(item => item.path?.startsWith('/tencent/'));
-      const system = items.filter(item => ['/settings', '/system-info'].includes(item.path ?? ''));
+      const system = items.filter(item => ['/settings', '/system-info', '/jd/authorizations'].includes(item.path ?? ''));
       const examples = items.filter(item => item.path?.startsWith('/examples/'));
       const standards = items.filter(item => item.path?.startsWith('/ui-standards/'));
       return [

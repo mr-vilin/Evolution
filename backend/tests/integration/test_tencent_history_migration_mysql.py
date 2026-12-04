@@ -60,6 +60,8 @@ def test_history_progress_or_range_jobs_block_downgrade_before_any_ddl(cost_http
         assert db.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==CURRENT_SCHEMA_HEAD
         db.execute(text('SELECT leaders, chat_id FROM department LIMIT 0'))
         db.execute(text('SELECT scope FROM feishu_tenant_token LIMIT 0'))
+        db.execute(text('SELECT scope FROM jd_authorization LIMIT 0'))
+        db.execute(text('SELECT id FROM jd_push_record LIMIT 0'))
 
 
 @pytest.mark.parametrize('target',['0018_tencent_monthly','0017_tencent_maintenance'])

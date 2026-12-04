@@ -27,5 +27,5 @@ export default defineConfig({
   fastRefresh: true,
   utoopack: {},
   define: { __BUILD_INFO__: info },
-  proxy: Object.fromEntries(['/admin', '/api', '/auth', '/health'].map(path => [path, { target: 'http://127.0.0.1:8000', changeOrigin: true }])),
+  proxy: Object.fromEntries(['/admin', '/api', '/auth', '/health', '/callbacks'].map(path => [path, { target: 'http://127.0.0.1:8000', changeOrigin: true }])),
 });

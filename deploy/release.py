@@ -38,15 +38,17 @@ def image_config_id(archive, image):
 
 
 def environment(name, action, authorization):
-    target = json.loads((ROOT / 'deploy/environments.json').read_text(encoding='utf-8'))[name]
+    registry = json.loads((ROOT / 'deploy/environments.json').read_text(encoding='utf-8'))
+    entry = registry[name]
+    target = registry[entry['alias']] if 'alias' in entry else entry
     if not target['configured']:
         raise RuntimeError('ENVIRONMENT_NOT_CONFIGURED: 正式环境尚未建立，不得使用测试环境替代')
-    if name != 'local' and action in ('deploy', 'bootstrap', 'rollback') and not authorization.strip():
+    if target['transport'] == 'ssh' and action in ('deploy', 'bootstrap', 'rollback') and not authorization.strip():
         raise RuntimeError('REMOTE_AUTHORIZATION_REQUIRED: 必须有用户当次明确部署该环境的指令')
     target['environment'] = name
     if authorization:
         target['authorization'] = authorization
-    if name == 'local':
+    if target['transport'] == 'local':
         target['root'] = str(ROOT)
     return target
 
@@ -176,7 +178,7 @@ def main():
     version.add_argument('--preview-version', help='已估算的开发预览版本号，例如 0.10.0')
     parser.add_argument('--release-id')
     args = parser.parse_args()
-    if args.preview_version and (args.environment != 'local' or args.action not in ('build', 'deploy') or args.artifact):
+    if args.preview_version and (args.environment not in ('local', 'test') or args.action not in ('build', 'deploy') or args.artifact):
         parser.error('--preview-version 仅用于本地构建新开发制品')
     if args.action == 'rename-local' and args.environment != 'local':
         raise RuntimeError('RENAME_LOCAL_ONLY: 只允许本地 Docker 改名')
@@ -200,7 +202,7 @@ def main():
     elif args.action in ('deploy', 'bootstrap'):
         if args.action == 'bootstrap' and args.environment != 'production':
             parser.error('bootstrap 仅用于已登记的首次正式部署')
-        if args.environment != 'local' and not args.artifact:
+        if target['transport'] == 'ssh' and not args.artifact:
             raise RuntimeError('REMOTE_REQUIRES_REVIEWED_ARTIFACT: 远端必须明确指定已验收制品')
         artifact = args.artifact.resolve() if args.artifact else build(
             args.release_tag, target.get('image_repository', 'evolution-runtime'), preview_version=args.preview_version)
@@ -219,7 +221,8 @@ def main():
         else:
             run(['docker', 'load', '-i', str(artifact / 'image.tar.gz')])
             result = Host(target).apply(manifest)
-        (artifact / (args.environment + '-deployment.json')).write_text(json.dumps({
+        receipt_environment = 'local' if target['transport'] == 'local' else args.environment
+        (artifact / (receipt_environment + '-deployment.json')).write_text(json.dumps({
             'image_id': manifest['image_id'], 'authorization': args.authorization, 'result': result}, ensure_ascii=False, indent=2), encoding='utf-8')
     else:
         if not args.release_id or not re.fullmatch(r'release-[a-z0-9-]+', args.release_id):

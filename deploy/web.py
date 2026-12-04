@@ -12,7 +12,7 @@ def mount_frontend(app: FastAPI, directory: Path) -> bool:
         return False
     @app.api_route('/{page:path}', methods=['GET', 'HEAD'], include_in_schema=False)
     def frontend(page: str):
-        if page.split('/')[0] in {'admin', 'api', 'auth', 'health', 'internal', 'docs', 'redoc', 'openapi.json'}:
+        if page.split('/')[0] in {'callbacks', 'admin', 'api', 'auth', 'health', 'internal', 'docs', 'redoc', 'openapi.json'}:
             raise HTTPException(404, detail={'code': 'NOT_FOUND', 'message': '接口不存在'})
         resource = (directory / page).resolve()
         if not resource.is_relative_to(directory) or '\\' in page or any(part.startswith('.') for part in Path(page).parts):
