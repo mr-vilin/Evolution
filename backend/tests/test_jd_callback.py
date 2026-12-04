@@ -91,3 +91,35 @@ def test_raw_json_address_and_admin_boundaries(client):
     del app.dependency_overrides[get_admin_identity]
     for path in ('authorizations', 'history'):
         assert client.get('/admin/api/jd/' + path).status_code == 401
+
+
+@pytest.mark.parametrize(('fields', 'expected'), [
+    ({}, 'appkey 缺失'),
+    ({'appKey': 'private-value'}, 'appKey(string)'),
+    ({'APP_KEY': 123}, 'APP_KEY(number)'),
+    ({'appId': False}, 'appId(boolean)'),
+    ({'appkey': None}, 'appkey(null)，要求 string'),
+    ({'appkey': {'nested': 'private-value'}}, 'appkey(object)，要求 string'),
+    ({'appkey': []}, 'appkey(array)，要求 string'),
+    ({'appkey': ''}, 'appkey(string)，空字符串'),
+    ({'appkey': '  '}, 'appkey(string)，全为空白'),
+    ({'appkey': 'private-value '}, 'appkey(string)，首尾含空白'),
+    ({'appkey': 'a' * 192}, 'appkey(string)，长度 192 超过 191'),
+    ({'appkey': 'private:value'}, 'appkey(string)，含不允许的字符'),
+])
+def test_appkey_failure_diagnostics(client, caplog, fields, expected):
+    row = item()
+    del row['appkey']
+    row.update(fields)
+    row['private-field-name'] = 'private-value'
+    response = push(client, row)
+    assert response.status_code == 400
+    assert response.json()['msg'] == '缺失或格式无效的字段：appkey'
+    failure, = client.get('/admin/api/jd/history').json()['data']
+    assert expected in failure['reason']
+    assert failure['request_id'] == response.headers['X-Request-ID']
+    assert failure['request_id'] in caplog.text and expected in caplog.text
+    assert len(failure['reason']) <= 160
+    for secret in ['private-value', 'private-field-name', 'sample-token-original', 'demo-secret']:
+        assert secret not in caplog.text + failure['reason'] + response.text
+    assert client.get('/admin/api/jd/authorizations').json()['data'] == []

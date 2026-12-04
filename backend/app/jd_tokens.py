@@ -30,10 +30,11 @@ MAX_TIME_MS = 253402300799999
 
 
 class InvalidPush(ValueError):
-    def __init__(self, reason, position=None, identity=None):
+    def __init__(self, reason, position=None, identity=None, diagnostic=None):
         super().__init__(reason)
         self.position = position
         self.identity = identity or {}
+        self.diagnostic = diagnostic
 
 
 class InvalidBatch(InvalidPush):
@@ -60,6 +61,37 @@ def json_value(value):
         raise InvalidPush('JSON 格式无效') from None
 
 
+# Only emit bounded identifier field names. Arbitrary payload keys can contain credentials.
+IDENTIFIER_NAME = re.compile(r'(?:(?:app(?:lication)?|client)[_-]?(?:key|id)|invoke[_-]?id)', re.I | re.ASCII)
+JSON_TYPES = {str: 'string', int: 'number', float: 'number', bool: 'boolean',
+              list: 'array', dict: 'object', type(None): 'null'}
+
+
+def appkey_diagnostic(raw):
+    if 'appkey' not in raw:
+        candidates = [f'{key}({JSON_TYPES[type(value)]})' for key, value in raw.items()
+                      if IDENTIFIER_NAME.fullmatch(key)]
+        if not candidates:
+            return 'appkey 缺失，未识别到应用标识候选字段'
+        # Leave room for other invalid field names in the 160-character history column.
+        suffix = ' 等' if len(candidates) > 3 else ''
+        return 'appkey 缺失，同层字段 ' + '、'.join(candidates[:3]) + suffix
+    value = raw['appkey']
+    if not isinstance(value, str):
+        return f'appkey({JSON_TYPES[type(value)]})，要求 string'
+    if not value:
+        reason = '空字符串'
+    elif len(value) > 191:
+        reason = f'长度 {len(value)} 超过 191'
+    elif value.isspace():
+        reason = '全为空白'
+    elif value != value.strip():
+        reason = '首尾含空白'
+    else:
+        reason = '含不允许的字符'
+    return 'appkey(string)，' + reason
+
+
 def parse_item(raw, position):
     identity = {}
     try:
@@ -84,7 +116,8 @@ def parse_item(raw, position):
         if not re.fullmatch(r'[0-9]{1,15}', str(raw.get('expires_in'))):
             invalid_fields.append('expires_in')
         if invalid_fields:
-            raise InvalidPush('缺失或格式无效的字段：' + '、'.join(invalid_fields))
+            diagnostic = appkey_diagnostic(raw) if 'appkey' in invalid_fields else None
+            raise InvalidPush('缺失或格式无效的字段：' + '、'.join(invalid_fields), diagnostic=diagnostic)
         created, duration = identity['created_ms'], int(raw['expires_in'])
         expires = created + duration * 1000
         if not duration or expires > MAX_TIME_MS:
@@ -94,7 +127,7 @@ def parse_item(raw, position):
             raise InvalidPush('token 缺失或格式无效')
         return Item(position=position, **identity, expires_ms=expires, token=token)
     except InvalidPush as exc:
-        raise InvalidPush(str(exc), position, identity) from None
+        raise InvalidPush(str(exc), position, identity, exc.diagnostic) from None
 
 
 def parse_body(body, content_type):
@@ -167,7 +200,12 @@ def record_failure(sessions, receipt, error):
     with sessions.begin() as db:
         errors = error.errors if isinstance(error, InvalidBatch) else [error]
         for item in errors:
-            db.add(JdPushRecord(**receipt, **item.identity, position=item.position, result='failed', reason=str(item)))
+            reason = f'{item}。{item.diagnostic}' if item.diagnostic else str(item)
+            db.add(JdPushRecord(**receipt, **item.identity, position=item.position, result='failed', reason=reason))
+    for item in errors:
+        if item.diagnostic:
+            log.warning('jd_appkey_invalid request_id=%s position=%s reason=%s',
+                        receipt['request_id'], item.position, item.diagnostic)
 
 
 @router.post('/callbacks/jd/token/{key}', include_in_schema=False)
