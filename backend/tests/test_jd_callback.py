@@ -168,3 +168,24 @@ def test_jd_app_key_spelling_updates_same_authorization(client):
     assert row['appkey'] == 'app-A' and row['created_ms'] == 1762175305996
     history = client.get('/admin/api/jd/history').json()['data']
     assert [r['result'] for r in history] == ['duplicate', 'updated', 'created']
+
+
+def test_reveal_current_token_is_scoped_and_requires_admin(client):
+    push(client, item())
+    push(client, item(time='1762175305996', token='updated-test-token'))
+    row, = client.get('/admin/api/jd/authorizations').json()['data']
+    path = '/admin/api/jd/authorizations/' + row['scope'] + '/token'
+    response = client.get(path)
+    assert response.json()['data'] == {'token': 'updated-test-token'}
+    assert response.headers['cache-control'] == 'no-store'
+    assert client.get(path.replace(row['scope'], '0' * 64)).status_code == 404
+    del app.dependency_overrides[get_admin_identity]
+    assert client.get(path).status_code == 401
+
+
+def test_history_uses_each_pushed_expiry(client):
+    push(client, item(time='100', expires_in='60'), item(time='101', expires_in='120'))
+    client.post('/callbacks/jd/token/test-receiver-key-32-characters-long', json=item(time='123', expires_in='3', appkey=None))
+    push(client, item(time='200', expires_in=''))
+    rows = client.get('/admin/api/jd/history').json()['data']
+    assert [r['expires_ms'] for r in rows] == [None, 3123, 120101, 60100]
