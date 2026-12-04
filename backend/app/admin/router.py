@@ -206,7 +206,7 @@ class EventMonitorConfig(BaseModel):
     @classmethod
     def validate_disconnect(cls, value, info):
         if value <= info.data.get('normal_minutes', 0):
-            raise ValueError('断开时限必须大于正常时限')
+            raise ValueError('断连异常时间必须大于断连提醒时间')
         return value
 
 
@@ -241,6 +241,7 @@ class CustomAttrs(BaseModel):
     permission_role: str | None = Field(default=None, max_length=191)
     store_attribute: str | None = Field(default=None, max_length=191)
     employee_type_options: dict[str, str] | None = None
+    previous_employee_type_options: dict[str, str] | None = None
 
 
 @router.get('/settings/custom-attrs')
@@ -251,9 +252,12 @@ def get_custom_attrs(identity=Depends(get_admin_identity), runtime=Depends(get_r
 
 @router.put('/settings/custom-attrs')
 def put_custom_attrs(body: CustomAttrs, authorization=Depends(require_admin_write), runtime=Depends(get_runtime)):
-    from app.feishu.binding import put_custom_attrs
+    from app.feishu.binding import EmployeeTypeConflict, put_custom_attrs
     try:
-        value = put_custom_attrs(runtime.sessions, body.model_dump(exclude_none=True))
+        value = put_custom_attrs(runtime.sessions, body.model_dump(exclude_none=True, exclude={'previous_employee_type_options'}),
+                                 previous=body.previous_employee_type_options)
+    except EmployeeTypeConflict:
+        raise HTTPException(409, {'code': 'EMPLOYEE_TYPES_CONFLICT', 'message': '人员类型已被其他管理员修改，请刷新后重新核对'})
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(422, {'code': str(exc), 'message': '自定义字段映射无效'})
     return {'data': value, 'meta': {}}

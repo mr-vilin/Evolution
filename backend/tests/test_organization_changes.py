@@ -276,3 +276,28 @@ def test_admin_can_rename_and_clear_member_fields_on_historical_changes(sqlite_s
         assert client.put(path, json={'labels': {'a': '甲', ' a': '乙'}, 'previous': {}}).status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+def test_change_field_order_round_trip_conflict_and_legacy_updates(sqlite_sessions):
+    from app.dependencies import require_admin_write
+
+    admin = SimpleNamespace(open_id='admin')
+    app.dependency_overrides[get_runtime] = lambda: SimpleNamespace(sessions=sqlite_sessions)
+    app.dependency_overrides[get_admin_identity] = lambda: admin
+    app.dependency_overrides[require_admin_write] = lambda: (admin, None)
+    path = '/admin/api/settings/change-field-labels/employee'
+    labels = {'2': '二', '1': '一', 'name': '姓名'}
+    try:
+        client = TestClient(app)
+        assert client.put(path, json={'labels': labels, 'previous': {}}).status_code == 200
+        order = ['name', '2', '1']
+        body = {'labels': labels, 'previous': labels, 'previous_order': list(labels), 'field_order': order}
+        assert client.put(path, json=body).status_code == 200
+        assert client.put(path, json=body).status_code == 200
+        assert client.get(path).json()['meta']['field_order'] == order
+        assert client.get(path.replace('employee', 'department')).json()['meta']['field_order'] == []
+        assert client.put(path, json={**body, 'field_order': list(labels)}).status_code == 409
+        assert client.put(path, json={**body, 'field_order': ['1', '1', '2']}).status_code == 422
+        assert client.put(path, json={'labels': {**labels, 'tel': '电话'}, 'previous': labels}).status_code == 200
+        assert client.get(path).json()['meta']['field_order'] == order + ['tel']
+    finally:
+        app.dependency_overrides.clear()

@@ -1,4 +1,4 @@
-import { Progress, Tag, Tooltip, theme } from 'antd';
+import { Badge, Progress, Tag, Tooltip, theme } from 'antd';
 import { CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, MinusCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import type { SyncJob } from '../domain';
 
@@ -21,14 +21,15 @@ export function formatTableTime(value?: string | null) {
   return part('year') + '-' + part('month') + '-' + part('day') + ' ' + part('hour') + ':' + part('minute') + ':' + part('second');
 }
 
-export function EventConnectionStatus({ status }: { status: string }) {
+export function EventConnectionStatus({ status, badge = false }: { status: string; badge?: boolean }) {
   const states = {
     normal: { color: 'success', label: '正常', icon: <CheckCircleOutlined /> },
     warning: { color: 'warning', label: '告警', icon: <ExclamationCircleOutlined /> },
     disconnected: { color: 'error', label: '断开', icon: <CloseCircleOutlined /> },
     unconfigured: { color: 'default', label: '未配置', icon: <MinusCircleOutlined /> },
-  };
-  const state = states[status as keyof typeof states] ?? { color: 'default', label: '未知', icon: <QuestionCircleOutlined /> };
+  } as const;
+  const state = states[status as keyof typeof states] ?? { color: 'default' as const, label: '未知', icon: <QuestionCircleOutlined /> };
+  if (badge) return <Badge status={state.color} text={state.label} />;
   return <Tag color={state.color} variant="filled" icon={state.icon} style={{ marginInlineEnd: 0 }}>{state.label}</Tag>;
 }
 

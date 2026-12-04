@@ -33,7 +33,11 @@ def normalize_employee_type_options(options):
     return result
 
 
-def put_custom_attrs(sessions, value):
+class EmployeeTypeConflict(ValueError):
+    pass
+
+
+def put_custom_attrs(sessions, value, *, previous=None):
     if not isinstance(value, dict):
         raise ValueError('VALIDATION_ERROR')
     allowed = {'permission_role', 'store_attribute', 'employee_type_options'}
@@ -42,11 +46,16 @@ def put_custom_attrs(sessions, value):
     for key in ('permission_role', 'store_attribute'):
         if key in value and value[key] is not None and (not isinstance(value[key], str) or not value[key].strip()):
             raise ValueError('VALIDATION_ERROR')
+    if previous is not None and 'employee_type_options' not in value:
+        raise ValueError('VALIDATION_ERROR')
     if 'employee_type_options' in value:
         value = {**value, 'employee_type_options': normalize_employee_type_options(value['employee_type_options'])}
     with sessions.begin() as db:
         row = db.scalar(select(FeishuConnection).where(FeishuConnection.id == 1).with_for_update())
         if row is None:
             raise RuntimeError('CONFIG_BINDING_MISSING')
+        current = (row.custom_attrs or {}).get('employee_type_options', {})
+        if previous is not None and current != previous and current != value['employee_type_options']:
+            raise EmployeeTypeConflict()
         row.custom_attrs = {**(row.custom_attrs or {}), **value}
         return dict(row.custom_attrs)

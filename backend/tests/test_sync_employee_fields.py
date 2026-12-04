@@ -116,6 +116,18 @@ def test_invalid_config_does_not_replace_existing_mapping(setup, options):
     assert custom_attrs(sessions) == MAPPINGS
 
 
+def test_employee_type_edit_protects_other_saved_rows_and_accepts_retry(setup):
+    from app.feishu.binding import EmployeeTypeConflict
+    sessions, _, _, _ = setup
+    original = custom_attrs(sessions)['employee_type_options']
+    first = {**original, '2': '实习生'}
+    put_custom_attrs(sessions, {'employee_type_options': first}, previous=original)
+    with pytest.raises(EmployeeTypeConflict):
+        put_custom_attrs(sessions, {'employee_type_options': {'1': '全职'}}, previous=original)
+    assert put_custom_attrs(sessions, {'employee_type_options': first}, previous=original)['employee_type_options'] == first
+    assert custom_attrs(sessions)['employee_type_options'] == first
+
+
 @pytest.mark.parametrize('value', [None, ''])
 def test_explicit_empty_type_does_not_fall_back_to_old_fields(value):
     raw = Feishu().users['u']
