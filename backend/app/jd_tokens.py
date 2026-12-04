@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qs
 from uuid import uuid4
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -136,7 +136,7 @@ def parse_item(raw, position):
         raise InvalidPush(str(exc), position, identity, exc.diagnostic) from None
 
 
-def parse_body(body, content_type):
+def payload_rows(body, content_type):
     try:
         value = body.decode('utf-8', errors='strict')
         if content_type == 'application/x-www-form-urlencoded':
@@ -154,6 +154,16 @@ def parse_body(body, content_type):
         rows = payload if isinstance(payload, list) else [payload]
         if not 1 <= len(rows) <= 256:
             raise InvalidPush('每批应包含 1 至 256 条授权')
+        return rows
+    except (ValueError, UnicodeError) as exc:
+        if isinstance(exc, InvalidPush):
+            raise
+        raise InvalidPush('报文编码无效') from None
+
+
+def parse_body(body, content_type):
+    try:
+        rows = payload_rows(body, content_type)
         items, errors = [], []
         for position, row in enumerate(rows, 1):
             try:
@@ -192,8 +202,12 @@ def apply_item(db, item, cipher):
     return result
 
 
+def token_cipher(secret):
+    return Fernet(base64.urlsafe_b64encode(hmac.digest(secret.encode(), b'evolution-jd-token-v1', 'sha256')))
+
+
 def persist(sessions, items, secret, receipt):
-    cipher = Fernet(base64.urlsafe_b64encode(hmac.digest(secret.encode(), b'evolution-jd-token-v1', 'sha256')))
+    cipher = token_cipher(secret)
     with sessions.begin() as db:
         # 稳定加锁顺序；同一授权内保留平台发送顺序。
         for item in sorted(items, key=lambda i: i.scope):
@@ -260,6 +274,53 @@ def page_result(db, stmt, page, size):
     return rows, {'total': total}
 
 
+@router.get('/admin/api/jd/authorizations/{scope}/token')
+def authorization_token(scope: str, settings=Depends(get_settings), identity=Depends(get_admin_identity),
+                        runtime=Depends(get_runtime)):
+    with runtime.sessions() as db:
+        row = db.get(JdAuthorization, scope)
+        if row is None:
+            raise HTTPException(404, '授权记录不存在')
+        if not settings.session_secret:
+            raise HTTPException(503, '授权令牌暂时无法读取')
+        try:
+            token = token_cipher(settings.session_secret.get_secret_value()).decrypt(row.ciphertext.encode()).decode()
+        except InvalidToken:
+            raise HTTPException(503, '授权令牌暂时无法读取') from None
+        return JSONResponse({'data': {'token': token}, 'meta': {}}, headers={'Cache-Control': 'no-store'})
+
+
+def historical_expiries(db, rows):
+    """按请求编号和批内序号读取当次签发信息，只解析本页涉及的原文。"""
+    request_ids = {row.request_id for row in rows if row.position is not None}
+    if not request_ids:
+        return {}
+    expires = {}
+    for request_id, body in db.execute(select(JdPushBody.request_id, JdPushBody.raw_body)
+                                      .where(JdPushBody.request_id.in_(request_ids))):
+        # 原文表只保留字节，没有 Content-Type。JSON 和表单的开头可区分。
+        content_type = ('application/json' if body.lstrip()[:1] in (b'{', b'[')
+                        else 'application/x-www-form-urlencoded')
+        try:
+            entries = payload_rows(body, content_type)
+        except InvalidPush:
+            continue
+        for position, entry in enumerate(entries, 1):
+            if isinstance(entry, str):
+                try:
+                    entry = json_value(entry)
+                except InvalidPush:
+                    continue
+            if not isinstance(entry, dict):
+                continue
+            created, duration = str(entry.get('time')), str(entry.get('expires_in'))
+            if re.fullmatch(r'[0-9]{1,15}', created) and re.fullmatch(r'[0-9]{1,15}', duration):
+                expiry = int(created) + 1000 * int(duration)
+                if int(duration) > 0 and expiry <= MAX_TIME_MS:
+                    expires[request_id, position] = expiry
+    return expires
+
+
 @router.get('/admin/api/jd/authorizations')
 def authorizations(response: Response, search: str = Query('', max_length=191), page: int = Query(1, ge=1, le=1000000), size: int = Query(20, ge=1, le=100),
                    identity=Depends(get_admin_identity), runtime=Depends(get_runtime)):
@@ -281,6 +342,7 @@ def history(response: Response, search: str = Query('', max_length=191), scope: 
         stmt = stmt.where(JdPushRecord.scope == scope)
     with runtime.sessions() as db:
         rows, meta = page_result(db, search_identity(stmt, JdPushRecord, search), page, size)
+        expiries = historical_expiries(db, rows)
         return {'data': [dict(id=str(r.id), request_id=r.request_id, position=r.position, appkey=r.appkey,
                               vender_id=r.vender_id, received_ms=r.received_ms, created_ms=r.created_ms,
-                              result=r.result, reason=r.reason) for r in rows], 'meta': meta}
+                              expires_ms=expiries.get((r.request_id, r.position)), result=r.result, reason=r.reason) for r in rows], 'meta': meta}
