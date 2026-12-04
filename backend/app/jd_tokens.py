@@ -67,8 +67,8 @@ JSON_TYPES = {str: 'string', int: 'number', float: 'number', bool: 'boolean',
               list: 'array', dict: 'object', type(None): 'null'}
 
 
-def appkey_diagnostic(raw):
-    if 'appkey' not in raw:
+def appkey_diagnostic(raw, field):
+    if field not in raw:
         candidates = [f'{key}({JSON_TYPES[type(value)]})' for key, value in raw.items()
                       if IDENTIFIER_NAME.fullmatch(key)]
         if not candidates:
@@ -76,9 +76,9 @@ def appkey_diagnostic(raw):
         # Leave room for other invalid field names in the 160-character history column.
         suffix = ' 等' if len(candidates) > 3 else ''
         return 'appkey 缺失，同层字段 ' + '、'.join(candidates[:3]) + suffix
-    value = raw['appkey']
+    value = raw[field]
     if not isinstance(value, str):
-        return f'appkey({JSON_TYPES[type(value)]})，要求 string'
+        return f'{field}({JSON_TYPES[type(value)]})，要求 string'
     if not value:
         reason = '空字符串'
     elif len(value) > 191:
@@ -89,7 +89,7 @@ def appkey_diagnostic(raw):
         reason = '首尾含空白'
     else:
         reason = '含不允许的字符'
-    return 'appkey(string)，' + reason
+    return f'{field}(string)，' + reason
 
 
 def parse_item(raw, position):
@@ -100,10 +100,14 @@ def parse_item(raw, position):
         if not isinstance(raw, dict):
             raise InvalidPush('授权条目应为对象')
         invalid_fields = []
-        for source, target in [('appkey', 'appkey'), ('venderId', 'vender_id')]:
+        app_field = 'appKey' if 'appKey' in raw else 'appkey'
+        conflicting_keys = 'appKey' in raw and 'appkey' in raw and raw['appKey'] != raw['appkey']
+        for source, target in [(app_field, 'appkey'), ('venderId', 'vender_id')]:
             value = raw.get(source)
-            if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,191}', value):
-                invalid_fields.append(source)
+            if target == 'appkey' and conflicting_keys:
+                invalid_fields.append(target)
+            elif not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,191}', value):
+                invalid_fields.append(target if target == 'appkey' else source)
             else:
                 identity[target] = value
         if not invalid_fields:
@@ -116,7 +120,9 @@ def parse_item(raw, position):
         if not re.fullmatch(r'[0-9]{1,15}', str(raw.get('expires_in'))):
             invalid_fields.append('expires_in')
         if invalid_fields:
-            diagnostic = appkey_diagnostic(raw) if 'appkey' in invalid_fields else None
+            diagnostic = None
+            if 'appkey' in invalid_fields:
+                diagnostic = 'appKey 与 appkey 同时存在且值不一致' if conflicting_keys else appkey_diagnostic(raw, app_field)
             raise InvalidPush('缺失或格式无效的字段：' + '、'.join(invalid_fields), diagnostic=diagnostic)
         created, duration = identity['created_ms'], int(raw['expires_in'])
         expires = created + duration * 1000

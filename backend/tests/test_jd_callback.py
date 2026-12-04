@@ -95,7 +95,8 @@ def test_raw_json_address_and_admin_boundaries(client):
 
 @pytest.mark.parametrize(('fields', 'expected'), [
     ({}, 'appkey 缺失'),
-    ({'appKey': 'private-value'}, 'appKey(string)'),
+    ({'appKey': 42}, 'appKey(number)，要求 string'),
+    ({'appKey': 'private-value', 'appkey': 'different'}, 'appKey 与 appkey 同时存在且值不一致'),
     ({'APP_KEY': 123}, 'APP_KEY(number)'),
     ({'appId': False}, 'appId(boolean)'),
     ({'appkey': None}, 'appkey(null)，要求 string'),
@@ -155,3 +156,15 @@ def test_raw_body_excludes_wrong_address_and_incomplete_oversize_request(client,
     assert response.status_code == 400
     with sqlite_sessions() as db:
         assert db.scalar(select(JdPushBody)) is None
+
+
+def test_jd_app_key_spelling_updates_same_authorization(client):
+    camel = item()
+    camel['appKey'] = camel.pop('appkey')
+    assert push(client, camel).json() == {'code': '0', 'msg': 'success', 'data': ''}
+    assert push(client, item(time='1762175305996', token='updated')).status_code == 200
+    assert push(client, item(appKey='app-A', time='1762175305996', token='updated')).status_code == 200
+    row, = client.get('/admin/api/jd/authorizations').json()['data']
+    assert row['appkey'] == 'app-A' and row['created_ms'] == 1762175305996
+    history = client.get('/admin/api/jd/history').json()['data']
+    assert [r['result'] for r in history] == ['duplicate', 'updated', 'created']
