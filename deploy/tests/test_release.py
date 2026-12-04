@@ -63,12 +63,13 @@ class ReleaseTests(unittest.TestCase):
         args = command.call_args_list[1].args[0]
         self.assertEqual(args[-7:], ['run', '--rm', '--no-deps', '-T', 'app', 'python', '-'])
 
-    def test_remote_deploy_requires_explicit_authorization_but_read_is_allowed(self):
-        for action in ('deploy', 'rollback'):
-            with self.assertRaisesRegex(RuntimeError, 'REMOTE_AUTHORIZATION_REQUIRED'):
-                release.environment('test', action, '')
-        self.assertEqual(release.environment('test', 'inspect', '')['ssh_host'], 'tencent_test_col')
-        self.assertEqual(release.environment('local', 'deploy', '')['root'], str(release.ROOT))
+    def test_test_environment_uses_local_docker(self):
+        for action in ('plan', 'inspect', 'deploy', 'verify', 'rollback'):
+            local = release.environment('local', action, '')
+            target = release.environment('test', action, '')
+            self.assertEqual(target, {**local, 'environment': 'test'})
+            self.assertEqual(target['transport'], 'local')
+            self.assertEqual(target['root'], str(release.ROOT))
 
     def test_production_is_not_test_alias_even_with_authorization(self):
         target = release.environment('production', 'deploy', '用户明确要求部署正式环境')

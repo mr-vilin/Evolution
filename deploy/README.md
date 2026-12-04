@@ -2,7 +2,7 @@
 
 ## 标准部署入口
 
-开发完成并通过验证后，通知用户手动启动，不自动重新部署 Docker。用户明确要求部署时执行；未指定环境的“部署”指**本地 Docker**，线上测试与正式环境必须由用户当次明确指定。环境台账、固定命令、制品、验证、回退及授权边界统一见 [环境与标准发布流程](ENVIRONMENTS.md)，配置源为 `environments.json`，脚本入口为 `release.py`。
+开发完成并通过验证后，通知用户手动启动，不自动重新部署 Docker。用户明确要求部署时执行；未指定环境的“部署”指**本地 Docker**，“部署测试环境”同样指本机 Docker，正式环境必须由用户当次明确指定。环境台账、固定命令、制品、验证、回退及授权边界统一见 [环境与标准发布流程](ENVIRONMENTS.md)，配置源为 `environments.json`，脚本入口为 `release.py`。
 
 本地 Compose 项目名为 `evolution`。数据卷以各环境的配置和现有容器挂载为准，回退卷见[环境登记](ENVIRONMENTS.md)。MCP 客户端接入使用 `evolution` 和 `evolution-cloud` 两个注册名。
 
