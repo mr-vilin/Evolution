@@ -1,10 +1,10 @@
 from datetime import date, datetime
 
-from sqlalchemy import Computed, FetchedValue, JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text as sql_text
+from sqlalchemy import Computed, FetchedValue, JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, text as sql_text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.dialects.mysql import BIGINT as MYSQL_BIGINT, INTEGER, TINYINT
+from sqlalchemy.dialects.mysql import BIGINT as MYSQL_BIGINT, INTEGER, MEDIUMBLOB, TINYINT
 
 
 TABLE_ARGS = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_general_ci"}
@@ -46,6 +46,14 @@ class JdAuthorization(Base):
     expires_ms: Mapped[int] = mapped_column(BigInteger, comment='京东授权到期时间毫秒')
     ciphertext: Mapped[str] = mapped_column(Text, comment='当前授权令牌的认证加密密文')
     __table_args__ = _table_args('京东应用商家当前授权')
+
+
+class JdPushBody(Base):
+    __tablename__ = 'jd_push_body'
+    request_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment='关联京东推送历史的请求编号')
+    received_ms: Mapped[int] = mapped_column(BigInteger, comment='回调接收时间毫秒')
+    raw_body: Mapped[bytes] = mapped_column(LargeBinary().with_variant(MEDIUMBLOB(), 'mysql'), comment='京东 POST 请求体原始字节，含明文凭据')
+    __table_args__ = _table_args('京东推送原文，每次请求保存一份')
 
 
 class JdPushRecord(Base):

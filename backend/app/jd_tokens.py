@@ -20,7 +20,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .config import get_settings
 from .dependencies import get_admin_identity, get_runtime
-from .persistence.models import JdAuthorization, JdPushRecord
+from .persistence.models import JdAuthorization, JdPushBody, JdPushRecord
 
 
 router = APIRouter()
@@ -196,6 +196,11 @@ def persist(sessions, items, secret, receipt):
                                 vender_id=item.vender_id, created_ms=item.created_ms, result=result))
 
 
+def save_raw_body(sessions, receipt, body):
+    with sessions.begin() as db:
+        db.add(JdPushBody(**receipt, raw_body=body))
+
+
 def record_failure(sessions, receipt, error):
     with sessions.begin() as db:
         errors = error.errors if isinstance(error, InvalidBatch) else [error]
@@ -223,6 +228,8 @@ async def receive(key: str, request: Request, settings=Depends(get_settings), ru
             if len(body) + len(chunk) > MAX_BODY:
                 raise InvalidPush('报文大小超出限制')
             body.extend(chunk)
+        # 独立提交原文，后续协议校验或授权事务失败仍可核对实际报文。
+        await run_in_threadpool(save_raw_body, runtime.sessions, receipt, bytes(body))
         items = parse_body(body, request.headers.get('content-type', '').partition(';')[0].lower().strip())
         await run_in_threadpool(persist, runtime.sessions, items, settings.session_secret.get_secret_value(), receipt)
     except InvalidPush as exc:
