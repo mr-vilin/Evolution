@@ -47,10 +47,10 @@ export function TencentBalancePage() {
     {loading && <Card loading aria-label="正在查询余额" />}
     {data && <>
       <Card title="真实可用余额">
-        <div className="secondary-text">{data.alias} · UIN {data.uin}</div>
+        <div className="secondary-text">{data.alias} · 主账号ID {data.uin}</div>
         <div style={{fontSize:32,lineHeight:'40px',fontWeight:600,margin:'16px 0',overflowWrap:'anywhere'}}>{data.amounts.real_balance}</div>
         <div className="caption-text">人民币（CNY）· 元</div>
-        <div className="secondary-text" style={{marginTop:16}}>本次查询时间（北京时间）：{queriedTime.format(new Date(data.queried_at))}</div>
+        <div className="secondary-text" style={{marginTop:16}}>本次查询时间：{queriedTime.format(new Date(data.queried_at))}</div>
       </Card>
       <Card className="block-gap" title="资金明细（人民币 CNY / 元）">
         <Descriptions column={{xs:1,md:2,xl:3}} items={Object.entries(labels).filter(([key]) => data.amounts[key] !== undefined).map(([key,label]) => ({

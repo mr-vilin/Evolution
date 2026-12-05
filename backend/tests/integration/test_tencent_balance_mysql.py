@@ -11,7 +11,7 @@ BALANCE = b'{"Response":{"Uin":10001,"RequestId":"balance-query","RealBalance":9
 
 
 def register(client):
-    result = client.post('/admin/api/tencent/accounts', json={'uin':'10001','alias':'主账号','credential_ref':'finance-a'})
+    result = client.post('/admin/api/tencent/accounts', json={'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert result.status_code == 201, result.text
     return result.json()['data']['id']
 

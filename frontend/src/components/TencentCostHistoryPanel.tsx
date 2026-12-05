@@ -75,7 +75,7 @@ export function TencentCostHistoryPanel({accountId,enabled,onAccepted,refreshRev
     {key:'granularity',title:'来源粒度',dataIndex:'granularity',width:100,render:value=>value==='month'?'完整月':'单日'},
     {key:'category',title:'原因',width:240,render:(_,row)=><Space orientation="vertical" size={4}><Tag color={row.category==='permission_denied'?'error':'warning'}>{categories[row.category] ?? '源端原因待核实'}</Tag><span style={{color:'var(--app-muted)',fontSize:12}}>{row.reason_code}</span></Space>},
     {key:'budget',...sorting.column('budget'),title:'自动探测',width:220,render:(_,row)=>row.automatic_paused ? '自动探测已暂停，可人工重探' : `已失败 ${row.automatic_failures} 轮`},
-    {key:'last',title:'最近探测（北京时间）',dataIndex:'last_attempt_at',width:190,...sorting.column('last'),render:value=><TencentTime value={value} />},
+    {key:'last',title:'最近探测',dataIndex:'last_attempt_at',width:190,...sorting.column('last'),render:value=><TencentTime value={value} />},
     {key:'action',title:'操作',width:96,fixed:'right',render:(_,row)=><Tooltip title="人工重新探测"><Button type="text" aria-label={`重新探测 ${row.period_key}`} icon={<RedoOutlined />} disabled={busy||!enabled} onClick={()=>{
       const from=row.granularity==='month'?`${row.period_key}-01`:row.period_key;
       const to=row.granularity==='month'?new Date(Number(row.period_key.slice(0,4)),Number(row.period_key.slice(5,7)),0).getDate():null;
@@ -85,7 +85,7 @@ export function TencentCostHistoryPanel({accountId,enabled,onAccepted,refreshRev
   ];
   const previewColumns:TableColumnsType<CostHistoryPeriod>=[
     {key:'period',title:'实际期间及粒度',fixed:'left',width:220,render:(_,row)=>periodName(row)},
-    {key:'begin',...previewSort.column('begin'),title:'起点（北京时间）',dataIndex:'begin',width:220,render:value=><TencentTime value={value} />},
+    {key:'begin',...previewSort.column('begin'),title:'起点',dataIndex:'begin',width:220,render:value=><TencentTime value={value} />},
     {key:'end',...previewSort.column('end'),title:'终点（不含）',dataIndex:'end_exclusive',width:220,render:value=><TencentTime value={value} />},
     {key:'reason',title:'范围说明',dataIndex:'expansion_reason',width:240,render:value=>value==='stored_month'?'命中已保存完整月，整月重取':value==='source_month_only'?'较早历史保留完整月原始粒度':value || '按请求期间执行'},
   ];
@@ -100,7 +100,7 @@ export function TencentCostHistoryPanel({accountId,enabled,onAccepted,refreshRev
           {key:'window',label:'来源能力窗口',children:`日：${data.source_window.day_start} 起；月：${data.source_window.month_start} 起；截至 ${data.source_window.end_exclusive}（不含）`},
           {key:'earliest',label:'最早成功核验期间',children:data.earliest_success_period ?? '尚无成功结果'},
           {key:'continuous',label:'连续覆盖（不跨缺口）',children:data.continuous_coverage ? `${data.continuous_coverage.begin} 至 ${data.continuous_coverage.end_exclusive}（不含）`:'尚无连续覆盖'},
-          {key:'success',label:'最近成功时间（北京时间）',children:dateTime(data.last_success_at)},
+          {key:'success',label:'最近成功时间',children:dateTime(data.last_success_at)},
           {key:'pending',label:'已受理待执行',children:`${data.pending_count} 个期间`},
         ]}/>
         <p style={{color:'var(--app-muted)',margin:0}}>来源依据：{data.source_window.basis==='cost-analysis-public-window-v1'?'腾讯云成本分析公开时间窗说明':data.source_window.basis}。月覆盖保留月粒度，不等同于日费用已覆盖。</p>

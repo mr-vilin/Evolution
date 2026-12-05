@@ -48,7 +48,7 @@ function CostAccountPanel({ account }: { account: TencentAccount }) {
   async function save() {
     if (!config.data) return;
     if (Object.keys(costPolicyErrors(policy)).length) { setFeedback({type:'error',text:'请修正执行策略中的字段错误'}); return; }
-    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(executionTime)) { setFeedback({type:'error',text:'请输入有效北京时间，格式为时:分'}); return; }
+    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(executionTime)) { setFeedback({type:'error',text:'请输入有效的执行时间，格式为时:分'}); return; }
     setBusy(true); setFeedback(null);
     try {
       await request(`${base}/cost-config`, { method:'PUT', body:{ revision:config.data.revision,is_enabled:enabled,frequency,execution_time:executionTime,currency:'CNY',run_policy:policy } });
@@ -94,12 +94,12 @@ function CostAccountPanel({ account }: { account: TencentAccount }) {
         <Form layout="vertical">
           <Form.Item label="成本能力"><Switch aria-label="成本能力" checked={enabled} onChange={setEnabled} disabled={busy || !config.data} checkedChildren="开启" unCheckedChildren="关闭" /></Form.Item>
           <Form.Item label="采集方式"><Select aria-label="采集方式" value={frequency} onChange={setFrequency} options={[{value:'manual',label:'手动采集完整月'},{value:'monthly',label:'每月 3 日自动采集并复核近期两月'},{value:'daily',label:'每日自动采集，截至昨日'},{value:'weekly',label:'每周日自动采集，截至昨日'}]} disabled={busy || !config.data} style={{maxWidth:320}} /></Form.Item>
-          {frequency !== 'manual' && <Form.Item label="北京时间执行时刻" help={`${frequency === 'monthly' ? '每月 3 日' : frequency === 'weekly' ? '固定每周日' : '每天'}，Asia/Shanghai；13:30 为可修改建议，按保存时刻执行。`}><Input aria-label="北京时间执行时刻" type="time" value={executionTime} onChange={event => setExecutionTime(event.target.value)} disabled={busy} style={{maxWidth:200}} /></Form.Item>}
+          {frequency !== 'manual' && <Form.Item label="执行时刻" help={`${frequency === 'monthly' ? '每月 3 日' : frequency === 'weekly' ? '固定每周日' : '每天'}，按保存的时刻执行。默认 13:30，可修改。`}><Input aria-label="执行时刻" type="time" value={executionTime} onChange={event => setExecutionTime(event.target.value)} disabled={busy} style={{maxWidth:200}} /></Form.Item>}
           <Descriptions column={{xs:1,md:2}} items={[
-            {key:'next',label:'下次计划执行（北京时间）',children:config.data?.next_execution_at ? formatTencentTime(config.data.next_execution_at) : '未启用自动计划'},
+            {key:'next',label:'下次计划执行',children:config.data?.next_execution_at ? formatTencentTime(config.data.next_execution_at) : '未启用自动计划'},
             {key:'cutoff',label:frequency==='daily' || frequency==='weekly' ? '费用截止日期' : '费用截止账月',children:(frequency==='daily' || frequency==='weekly' ? config.data?.latest_eligible_date : config.data?.latest_eligible_month) ?? '-'},
             {key:'success',label:frequency==='daily' || frequency==='weekly' ? '最近成功期间' : '最近成功账月',children:(frequency==='daily' || frequency==='weekly' ? config.data?.last_success_period : config.data?.last_success_month) ?? '尚无成功结果'},
-            {key:'successTime',label:'最近成功时间（北京时间）',children:config.data?.last_success_at ? formatTencentTime(config.data.last_success_at) : '-'},
+            {key:'successTime',label:'最近成功时间',children:config.data?.last_success_at ? formatTencentTime(config.data.last_success_at) : '-'},
           ]} />
           {(frequency==='daily' || frequency==='weekly') && <Alert type="info" showIcon title="按日补缺并复核当月截至昨日及上月；已有完整月按整月复核。" description="空日与全零日尚缺独立就绪证据，保留原费用并显示未确认缺口。" />}
           <p style={{color:'var(--app-muted)'}}>费用账单 · 总费用 · 产品维度 · 人民币（CNY）</p>
@@ -116,7 +116,7 @@ function CostAccountPanel({ account }: { account: TencentAccount }) {
         {config.data && ['monthly','daily','weekly'].includes(config.data.frequency) && <Button aria-label={config.data.frequency==='monthly' ? '立即执行月度复核' : '立即执行日周复核'} loading={busy} disabled={busy || config.loading || !config.data.is_enabled || enabled !== config.data.is_enabled} onClick={() => void submitBatch()}>{config.data.frequency==='monthly' ? '立即执行月度复核' : '立即执行日周复核'}</Button>}
         <Button aria-label="刷新结果" icon={<ReloadOutlined />} onClick={() => {config.reload();jobs.reload();detail.reload();period.reload();setHistoryRevision(value=>value+1);}}>刷新结果</Button>
       </Space>
-      <p style={{color:'var(--app-muted)'}}>按北京时间每月 3 日开放上月。每月 1–2 日最多选择上上月；受理后由后台执行。</p>
+      <p style={{color:'var(--app-muted)'}}>每月 3 日开放上月。每月 1–2 日最多选择上上月；受理后由后台执行。</p>
       {feedback && <Alert type={feedback.type} showIcon title={feedback.text} style={{marginBottom:16}} />}
       <ResourceState {...jobs}>
         <Form layout="vertical"><Form.Item label="查看任务"><Select aria-label="查看任务" placeholder="暂无采集任务" value={jobId} options={(jobs.data ?? []).map(job => ({value:job.id,label:`${job.kind==='batch' ? '费用父批次' : job.period_key ?? job.month} · #${job.id} · ${statuses[job.status] ?? '未知状态'}`}))} onChange={setJobId} style={{width:'100%',maxWidth:480}} /></Form.Item></Form>

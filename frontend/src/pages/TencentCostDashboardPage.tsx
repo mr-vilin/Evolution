@@ -83,8 +83,8 @@ function DashboardPanel({account}: {account:TencentAccount}) {
     {key:'status',title:'覆盖状态',width:280,render:(_,row)=><Space orientation="vertical" size={4}>{status(row)}{row.source_granularity==='day' && <span style={tencentTimeStyle}>原始日费用，累计至 {row.covered_through ?? '-'}；缺 {row.missing_dates?.length ?? 0} 日</span>}</Space>},
     {key:'mom',...monthSort.column('mom'),title:'环比',dataIndex:'mom',width:220,render:change},
     {key:'yoy',...monthSort.column('yoy'),title:'同比',dataIndex:'yoy',width:220,render:change},
-    {key:'due',...monthSort.column('due'),title:'开放采集日（北京时间）',dataIndex:'due_date',width:210,render:value=><span style={tencentTimeStyle}>{value ?? '-'}</span>},
-    {key:'success',...monthSort.column('success'),title:'最近成功（北京时间）',dataIndex:'latest_success_at',width:210,render:value=><TencentTime value={value} />},
+    {key:'due',...monthSort.column('due'),title:'开放采集日',dataIndex:'due_date',width:210,render:value=><span style={tencentTimeStyle}>{value ?? '-'}</span>},
+    {key:'success',...monthSort.column('success'),title:'最近成功',dataIndex:'latest_success_at',width:210,render:value=><TencentTime value={value} />},
   ];
   return <Space orientation="vertical" size={24} style={{width:'100%'}}>
     <Card><Space wrap align="end">

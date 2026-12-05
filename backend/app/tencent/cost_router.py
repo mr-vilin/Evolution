@@ -14,7 +14,7 @@ from app.persistence.models import (TencentAccount, TencentSyncConfig, TencentSy
 from app.web import utc_datetime
 from .access import require_action, require_dataset, require_account, require_actor
 from .errors import TencentError
-from .credentials import CredentialRegistry
+from .credentials import load_credential
 from .cost_policy import CostRunPolicy, effective_policy
 from .cost_scheduler import period_snapshot, accept_batch, shifted, next_point
 
@@ -112,7 +112,7 @@ def update_config(account_id: int, body: CostConfigBody, request: Request, ident
             if body.revision != (row.revision if row else 0):
                 raise TencentError('TENCENT_CONFIG_CONFLICT', '配置已变更，请刷新后重试', 409)
             if body.is_enabled:
-                CredentialRegistry(settings).resolve(account.credential_ref)
+                load_credential(account, settings)
             before = config_data(row)
             policy = body.run_policy.model_dump() if body.run_policy else effective_policy(row.run_policy if row else None)
             if row is None:
@@ -193,7 +193,7 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
         except ValueError:raise TencentError('TENCENT_DAY_INVALID','请选择有效自然日',422) from None
         cutoff=utcnow().replace(tzinfo=timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).date()-timedelta(days=1)
         if body.day[:7]!=body.month or not '1970-01-01'<=body.day<=cutoff.isoformat():
-            raise TencentError('TENCENT_DAY_NOT_ELIGIBLE','只能采集所属月份截至北京时间昨日的自然日',422)
+            raise TencentError('TENCENT_DAY_NOT_ELIGIBLE','只能采集所属月份截至昨日的自然日',422)
     else:month_scope(body.month)
     with runtime.sessions.begin() as db:
         epoch = require_dataset(db, lock=True)

@@ -44,8 +44,7 @@ def sdk_transport(credential, action, params):
     logger = logging.getLogger('tencentcloud_sdk_common')
     logger.disabled = True
     logger.propagate = False
-    client = BillingClient(SdkCredential(credential.secret_id.get_secret_value(), credential.secret_key.get_secret_value(),
-        credential.token.get_secret_value() if credential.token else None), '', ClientProfile(httpProfile=HttpProfile(reqTimeout=10), retryer=NoopRetryer()))
+    client = BillingClient(SdkCredential(credential.secret_id.get_secret_value(), credential.secret_key.get_secret_value()), '', ClientProfile(httpProfile=HttpProfile(reqTimeout=10), retryer=NoopRetryer()))
     return client.call(action, params)
 
 
@@ -88,5 +87,5 @@ class TencentGateway:
         response = self.call(credential, 'DescribeAccountBalance', {}, target=uin)
         actual = response.get('Uin')
         if isinstance(actual, bool) or not isinstance(actual, (str, int)) or str(actual) != uin:
-            raise TencentError('TENCENT_ACCOUNT_MISMATCH', '凭据归属与账号 UIN 不一致', 422)
+            raise TencentError('TENCENT_ACCOUNT_MISMATCH', '凭据归属与主账号ID不一致', 422)
         return response['RequestId']

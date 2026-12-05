@@ -286,7 +286,7 @@ def test_queue_limit_and_queue_wait_are_separate_from_first_execution_budget(cos
 def second_account(client):
     from app.tencent.gateway import get_tencent_transport
     app.dependency_overrides[get_tencent_transport]=lambda:lambda *_:b'{"Response":{"Uin":20002,"RequestId":"other-account"}}'
-    response=client.post('/admin/api/tencent/accounts',json={'uin':'20002','alias':'独立配置 B','credential_ref':'finance-b'})
+    response=client.post('/admin/api/tencent/accounts',json={'uin':'20002','alias':'独立配置 B','secret_id': 'synthetic-id-b', 'secret_key': 'synthetic-key-b'})
     assert response.status_code==201,response.text
     result=response.json()['data']
     enable_cost(client,result)

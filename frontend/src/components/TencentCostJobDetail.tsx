@@ -24,7 +24,7 @@ const labels: Record<string, string> = {
   granularity:'原始粒度',period_key:'实际期间',requested_period_key:'请求期间',month:'账月',begin:'期间起点',end_exclusive:'期间终点（不含）',policy:'冻结执行策略',max_attempts:'最大总尝试次数',
   deadline_seconds:'单次预算（秒）',run_deadline_seconds:'执行轮次预算（秒）',retry_base_seconds:'退避基数（秒）',retry_max_seconds:'最大退避（秒）',
   retry_jitter_seconds:'抖动上限（秒）',lease_seconds:'租约（秒）',heartbeat_seconds:'心跳（秒）',queue_limit:'配置队列上限',queue_deadline_seconds:'首次领取等待预算（秒）',max_rows:'单次产品行数上限',
-  handler:'处理契约',contract:'返回契约',business:'业务',account_id:'账号标识',uin:'账号 UIN',credential_ref:'受控凭据引用',credential_revision:'凭据修订',
+  handler:'处理契约',contract:'返回契约',business:'业务',account_id:'账号标识',uin:'主账号ID',credential_ref:'受控凭据引用',credential_revision:'凭据修订',
   config_id:'配置标识',config_revision:'配置修订',control_revision:'启停修订',frequency:'采集频率',currency:'币种',dataset_epoch:'初始化世代',actor_id:'发起管理员',
   execution_identity:'执行身份核验方式',attempt_no:'尝试序号',generation:'隔离代次',trigger_request_id:'受理关联标识',attempt_request_id:'本次请求关联标识',
   upstream_params:'实际上游参数',BeginTime:'起始时间',EndTime:'截至时间',PeriodType:'期间类型',BillType:'账单类型',FeeType:'费用类型',Dimensions:'聚合维度',NeedConditionValue:'产品映射证据开关',

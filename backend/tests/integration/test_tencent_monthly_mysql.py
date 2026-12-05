@@ -271,7 +271,7 @@ def test_balance_rate_window_keeps_whole_second_facts_across_fractional_boundary
         def now(cls,tz=None):return clock[0].astimezone(tz)
     monkeypatch.setattr(audit,'now',lambda:clock[0].replace(tzinfo=None))
     monkeypatch.setattr(balance,'datetime',Clock)
-    created=client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'限频账号','credential_ref':'finance-a'})
+    created=client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'限频账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert created.status_code==201
     url=f"/admin/api/tencent/accounts/{created.json()['data']['id']}/balance"
     # 合成金额仍经过真实 HTTP/gateway/audit；本测试只观察准入，业务正文无关。

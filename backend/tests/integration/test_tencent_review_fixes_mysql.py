@@ -252,7 +252,7 @@ def test_independent_main_process_outputs_actual_worker_start_commit_and_stop(co
     monthly(client,account,frequency='manual')
     accepted=client.post(f"/admin/api/tencent/accounts/{account['id']}/cost-jobs",json={'month':'2026-10','idempotency_key':'independent-main'})
     env=os.environ.copy()
-    env.update(SESSION_SECRET='test-pepper',TENCENT_CREDENTIALS='{"finance-a":{"label":"合成测试凭据","secret_id":"synthetic-id","secret_key":"synthetic-key"}}')
+    env.update(SESSION_SECRET='test-pepper',TENCENT_CREDENTIAL_ENCRYPTION_KEY=app.dependency_overrides[get_settings]().tencent_credential_encryption_key.get_secret_value())
     env['PYTHONPATH']=str(Path(__file__).parents[2])+os.pathsep+str(Path(__file__).parent)
     script="""
 import threading

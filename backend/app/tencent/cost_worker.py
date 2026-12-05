@@ -8,10 +8,10 @@ import threading
 import uuid
 import random
 from sqlalchemy import delete, select, func, or_, case
-from app.persistence.models import (AdminAllowlist, DatasetState, TencentSyncConfig, TencentSyncJob,
+from app.persistence.models import (TencentAccount, AdminAllowlist, DatasetState, TencentSyncConfig, TencentSyncJob,
     TencentSyncAttempt, TencentCostPeriod, TencentCostItem, ChangeLog)
 from .access import require_account
-from .credentials import CredentialRegistry
+from .credentials import load_credential
 from .errors import TencentError
 from .gateway import TencentGateway, sdk_transport
 from .cost_collector import collect_period, require_month_zero_window, CONTRACT, PERIOD_CONTRACT
@@ -325,7 +325,8 @@ class TencentCostWorker:
                 job = db.scalar(select(TencentSyncJob).where(TencentSyncJob.id==claim.job_id).with_for_update())
                 attempt = db.scalar(select(TencentSyncAttempt).where(TencentSyncAttempt.id==claim.attempt_id).with_for_update())
                 self._owned(config,job,attempt,claim,self.now())
-            credential = CredentialRegistry(self.settings).resolve(claim.snapshot['credential_ref'])
+                account = db.get(TencentAccount, claim.snapshot['account_id'])
+                credential = load_credential(account, self.settings)
             gateway = TencentGateway(self.transport, self.sessions, claim.request_id)
             heartbeat_stop=threading.Event()
             heartbeat_error=[]

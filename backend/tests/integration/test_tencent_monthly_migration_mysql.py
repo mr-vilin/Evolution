@@ -9,19 +9,20 @@ from sqlalchemy import text
 from app.main import app
 from app.config import get_settings
 from app.persistence.database import CURRENT_SCHEMA_HEAD
-from test_tencent_accounts_mysql import tencent_http
+from test_tencent_accounts_mysql import detach_synthetic_credential, tencent_http
 
 
 def test_monthly_migration_preserves_legacy_request_namespace_and_refuses_batch_evidence_loss(tencent_http):
     from app.tencent.cost_scheduler import TencentCostScheduler
     client,sessions,_=tencent_http
-    account=client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'迁移账号','credential_ref':'finance-a'}).json()['data']
+    account=client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'迁移账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}).json()['data']
     config=Config(str(Path(__file__).parents[2]/'alembic.ini'))
     # 夹具已核实实际版本/端口/会话和owner/active/running静默；此库仅本测试占用。
     with sessions() as db:
         assert db.execute(text("SELECT COUNT(*) FROM tencent_sync_job WHERE status IN ('pending','running','retry_wait')")).scalar_one()==0
         assert db.execute(text('SELECT COUNT(*) FROM tencent_sync_config WHERE owner IS NOT NULL OR active_job_id IS NOT NULL')).scalar_one()==0
     try:
+        restore = detach_synthetic_credential(sessions, account['id'])
         command.downgrade(config,'0017_tencent_maintenance')
         with sessions.begin() as db:
             db.execute(text("INSERT INTO tencent_sync_config(account_id,business,is_enabled,revision,control_revision,generation,frequency,currency) VALUES (:account,'cost',1,1,1,0,'manual','CNY')"),{'account':account['id']})
@@ -30,6 +31,7 @@ def test_monthly_migration_preserves_legacy_request_namespace_and_refuses_batch_
                 {'config':config_id,'account':account['id'],'snapshot':json.dumps({'currency':'CNY','dataset_epoch':'tencent-account-test'})})
             legacy_id=db.execute(text('SELECT id FROM tencent_sync_job WHERE config_id=:config'),{'config':config_id}).scalar_one()
         command.upgrade(config,'head')
+        restore()
         legacy=client.get(f'/admin/api/tencent/cost-jobs/{legacy_id}').json()['data']
         assert legacy['kind']=='period' and legacy['parent_job_id'] is None and legacy['month']=='2026-08'
         path=f"/admin/api/tencent/accounts/{account['id']}/cost-config"

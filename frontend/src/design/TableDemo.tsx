@@ -157,7 +157,7 @@ export default function TableDemo({ showCreate = true, maxHeight = 520, recordLi
     { key: 'createdAt', className: 'table-time', title: '创建时间', dataIndex: 'createdAt', width: 184, ...sortableColumn('createdAt'), render: displayValue },
     { key: 'updatedAt', className: 'table-time', title: '更新时间', dataIndex: 'updatedAt', width: 184, ...sortableColumn('updatedAt'), render: displayValue },
     { key: 'actions', title: '操作', width: actionWidth, fixed: fixActions ? 'right' : undefined, render: (_value, row) => <div className="table-row-actions">
-      <TableActionButton tooltip="查看" size="small" aria-label={`查看：${row.name}`} icon={<EyeOutlined />} onClick={() => modal.info({ centered: true, title: row.name, content: <p>负责人：{row.owner}；状态：{row.status}；数量：{displayValue(row.quantity)}。本地演示记录，时间按北京时间展示。</p>, okText: '关闭' })} />
+      <TableActionButton tooltip="查看" size="small" aria-label={`查看：${row.name}`} icon={<EyeOutlined />} onClick={() => modal.info({ centered: true, title: row.name, content: <p>负责人：{row.owner}；状态：{row.status}；数量：{displayValue(row.quantity)}。本地演示记录。</p>, okText: '关闭' })} />
       <TableActionButton tooltip="编辑" size="small" aria-label={`编辑：${row.name}`} icon={<EditOutlined />} onClick={() => edit(row)} />
       <Dropdown trigger={['click']} menu={{ items: [
         { key: 'resend', label: '重发', icon: <SendOutlined /> }, { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true },
