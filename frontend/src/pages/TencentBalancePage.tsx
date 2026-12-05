@@ -14,7 +14,7 @@ interface Balance {
 const labels: Record<string,string> = {
   cash_account_balance:'现金账户余额', income_into_account_balance:'收益转入金额', present_account_balance:'赠送账户余额',
   freeze_amount:'冻结金额', owe_amount:'欠费金额', credit_amount:'信用额度', credit_balance:'信用账户可用余额',
-  real_credit_balance:'信用账户真实可用余额', temp_credit:'临时信用额度',
+  real_credit_balance:'信用账户实际可用余额', temp_credit:'临时信用额度',
 };
 
 function useBalance(id?: string) {
@@ -50,7 +50,7 @@ function BalanceDetails({ data, loading, error, inModal = false }: ReturnType<ty
     {error && <Alert showIcon type="error" title="本次余额查询失败" description={error} style={{marginBottom:16}} />}
     {loading && <Card loading aria-label="正在查询余额" />}
     {data && <>
-      <Card title="真实可用余额">
+      <Card title="可用余额">
         <div className="secondary-text">{data.alias} · 主账号ID {data.uin}</div>
         <div style={{fontSize:32,lineHeight:'40px',fontWeight:600,margin:'16px 0',overflowWrap:'anywhere'}}>{data.amounts.real_balance}</div>
         <div className="caption-text">人民币（CNY）· 元</div>
@@ -60,7 +60,6 @@ function BalanceDetails({ data, loading, error, inModal = false }: ReturnType<ty
         <Descriptions column={inModal ? {xs:1,sm:2} : {xs:1,md:2,xl:3}} items={Object.entries(labels).filter(([key]) => data.amounts[key] !== undefined).map(([key,label]) => ({
           key,label,children:<span style={{overflowWrap:'anywhere'}}>{data.amounts[key]}</span>,
         }))} />
-        <p className="caption-text" style={{marginBottom:0}}>信用额度与信用账户余额按独立口径展示。币种依据国内站财务账本配置。</p>
       </Card>
     </>}
   </>;

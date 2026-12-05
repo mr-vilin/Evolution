@@ -38,9 +38,9 @@ it('已登记账号可在列表内打开实时余额弹窗并刷新', async () =
   expect(screen.getByText('synt****c-id')).not.toBeNull();
   expect(screen.getByText('synt****-key')).not.toBeNull();
   fireEvent.click(screen.getByLabelText('实时余额'));
-  const modalTitle = await screen.findByText('真实可用余额');
+  const modalTitle = await screen.findByText('可用余额');
   const dialog = within(modalTitle.closest('[role=dialog]')!);
-  expect(await dialog.findByText('真实可用余额')).not.toBeNull();
+  expect(await dialog.findByText('可用余额')).not.toBeNull();
   expect(dialog.getByText('现金账户余额')).not.toBeNull();
   expect(dialog.getByText('信用额度')).not.toBeNull();
   expect(dialog.getByText(/2026-11-17 11:04:05/)).not.toBeNull();
@@ -49,11 +49,11 @@ it('已登记账号可在列表内打开实时余额弹窗并刷新', async () =
   fireEvent.click(dialog.getByText('刷新余额'));
   expect(await dialog.findAllByText('300.00')).toHaveLength(2);
   fireEvent.click(dialog.getByText(/关\s*闭/).closest('button')!);
-  await waitFor(() => expect(screen.queryByText('真实可用余额')).toBeNull(), {timeout:5000});
+  await waitFor(() => expect(screen.queryByText('可用余额')).toBeNull(), {timeout:5000});
   expect(screen.getByText('主账号')).not.toBeNull();
   amount = '500.00';
   fireEvent.click(screen.getByLabelText('实时余额'));
-  const reopened = within((await screen.findByText('真实可用余额')).closest('[role=dialog]')!);
+  const reopened = within((await screen.findByText('可用余额')).closest('[role=dialog]')!);
   expect(await reopened.findAllByText('500.00')).toHaveLength(2);
 });
 
