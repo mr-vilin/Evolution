@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { App } from 'antd';
+import { App, ConfigProvider } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TencentAccountsPage } from './TencentAccountsPage';
 import { request } from '../services/http';
@@ -26,14 +26,35 @@ describe('腾讯云账号接入', () => {
   });
 });
 
-it('已登记账号提供余额入口，无须先配置成本同步', async () => {
-  vi.mocked(request).mockImplementation(async path => ({data:path === '/admin/api/tencent/accounts' ? [{id:'42',uin:'10001',alias:'主账号',secret_id_masked:'synt****c-id',secret_key_masked:'synt****-key',is_enabled:true,verification_status:'verified'}] : [],meta:{}}));
-  render(<App><TencentAccountsPage /></App>);
+it('已登记账号可在列表内打开实时余额弹窗并刷新', async () => {
+  const account = {id:'42',uin:'10001',alias:'主账号',secret_id_masked:'synt****c-id',secret_key_masked:'synt****-key',is_enabled:true,verification_status:'verified'};
+  let amount = '120.005';
+  vi.mocked(request).mockImplementation(async path => ({data:path === '/admin/api/tencent/accounts' ? [account] : {
+    account_id:account.id,uin:account.uin,alias:account.alias,queried_at:'2026-11-17T03:04:05Z',
+    amounts:{real_balance:amount,cash_account_balance:amount,credit_amount:'200.00'},
+  },meta:{}}));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentAccountsPage /></App></ConfigProvider>);
   await screen.findByText('主账号');
   expect(screen.getByText('synt****c-id')).not.toBeNull();
   expect(screen.getByText('synt****-key')).not.toBeNull();
-  const link = screen.getByLabelText('实时余额');
-  expect(link.getAttribute('href')).toBe('/tencent/accounts/42/balance');
+  fireEvent.click(screen.getByLabelText('实时余额'));
+  const modalTitle = await screen.findByText('可用余额');
+  const dialog = within(modalTitle.closest('[role=dialog]')!);
+  expect(await dialog.findByText('可用余额')).not.toBeNull();
+  expect(dialog.getByText('现金账户余额')).not.toBeNull();
+  expect(dialog.getByText('信用额度')).not.toBeNull();
+  expect(dialog.getByText(/2026-11-17 11:04:05/)).not.toBeNull();
+
+  amount = '300.00';
+  fireEvent.click(dialog.getByText('刷新余额'));
+  expect(await dialog.findAllByText('300.00')).toHaveLength(2);
+  fireEvent.click(dialog.getByText(/关\s*闭/).closest('button')!);
+  await waitFor(() => expect(screen.queryByText('可用余额')).toBeNull(), {timeout:5000});
+  expect(screen.getByText('主账号')).not.toBeNull();
+  amount = '500.00';
+  fireEvent.click(screen.getByLabelText('实时余额'));
+  const reopened = within((await screen.findByText('可用余额')).closest('[role=dialog]')!);
+  expect(await reopened.findAllByText('500.00')).toHaveLength(2);
 });
 
 it('账号资料先显示，余额按账号独立加载，失败后只重试对应账号', async () => {

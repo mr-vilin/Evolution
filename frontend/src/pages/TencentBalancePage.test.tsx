@@ -25,7 +25,7 @@ describe('腾讯云实时余额', () => {
     const fetcher = vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(JSON.stringify(result()),{status:200}));
     show();
     expect(await screen.findByText('90071992547409.9112345678')).toBeInTheDocument();
-    expect(screen.getByText('真实可用余额')).toBeInTheDocument();
+    expect(screen.getByText('可用余额')).toBeInTheDocument();
     expect(screen.getByText('现金账户余额')).toBeInTheDocument();
     expect(screen.getByText('信用额度')).toBeInTheDocument();
     expect(screen.getByText(/2026-11-17 11:04:05/)).toBeInTheDocument();
