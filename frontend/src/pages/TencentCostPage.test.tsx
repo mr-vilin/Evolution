@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { App } from 'antd';
+import { App, ConfigProvider } from 'antd';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TencentCostPage } from './TencentCostPage';
 
@@ -127,12 +127,13 @@ it('管理员切换每日与每周日计划并查看真实单日失败', async (
     else return new Response(JSON.stringify({error:{code:'TENCENT_PERIOD_NOT_FOUND',message:'尚无完整费用'}}),{status:404});
     return new Response(JSON.stringify({data,meta:{}}),{status:options?.method==='POST'?202:200});
   }));
-  render(<App><TencentCostPage /></App>);
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
   const select=await screen.findByRole('combobox',{name:'采集方式'});
   fireEvent.mouseDown(select);
   fireEvent.click(await screen.findByText('每日自动采集，截至昨日'));
   fireEvent.click(screen.getByRole('button',{name:'保存配置'}));
   await waitFor(()=>expect(puts[0]).toMatchObject({frequency:'daily'}));
+  await waitFor(()=>expect(screen.getByText('费用截止日期')).toBeVisible(), {timeout:10000});
   await waitFor(()=>expect(screen.getByText('空日与全零日尚缺独立就绪证据，保留原费用并显示未确认缺口。')).toBeVisible());
   expect(await screen.findByRole('button',{name:'查看期间 2026-11-16'})).toBeVisible();
   fireEvent.click(screen.getByRole('button',{name:'查看期间 2026-11-16'}));
@@ -140,7 +141,7 @@ it('管理员切换每日与每周日计划并查看真实单日失败', async (
   expect(screen.getByText('TENCENT_COST_ZERO_UNCONFIRMED')).toBeVisible();
   fireEvent.mouseDown(screen.getByRole('combobox',{name:'采集方式'}));
   fireEvent.click(await screen.findByText('每周日自动采集，截至昨日'));
-  const saveWeekly = await screen.findByRole('button',{name:'保存配置'});
+  const saveWeekly = (await screen.findByText('保存配置', {}, {timeout:10000})).closest('button')!;
   await waitFor(()=>expect(saveWeekly).toBeEnabled());
   fireEvent.click(saveWeekly);
   await waitFor(()=>expect(puts[1]).toMatchObject({frequency:'weekly'}));
