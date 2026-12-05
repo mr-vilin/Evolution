@@ -10,7 +10,7 @@ from app.dependencies import get_runtime
 from app.persistence.models import ChangeLog, TencentAccount, TencentSyncConfig
 from app.web import utc_datetime
 from .access import require_action, require_dataset, require_actor
-from .credentials import CredentialRegistry
+from .credentials import Credential, SecretValue, store_credential
 from .errors import TencentError
 from .gateway import TencentGateway, get_tencent_transport
 
@@ -20,7 +20,8 @@ router = APIRouter(prefix='/admin/api/tencent', tags=['腾讯云'])
 class AccountBinding(BaseModel):
     model_config = ConfigDict(extra='forbid')
     uin: Annotated[str, Field(pattern=r'^[1-9][0-9]{0,31}$', strict=True)]
-    credential_ref: Annotated[str, Field(pattern=r'^[a-z][a-z0-9-]{0,63}$', strict=True)]
+    secret_id: SecretValue
+    secret_key: SecretValue
 
 
 class AccountCreate(AccountBinding):
@@ -30,7 +31,7 @@ class AccountCreate(AccountBinding):
     @classmethod
     def normalize_alias(cls, value):
         if not value.strip():
-            raise ValueError('账号别名不能为空')
+            raise ValueError('昵称不能为空')
         return value.strip()
 
 
@@ -39,13 +40,14 @@ class AccountUpdate(BaseModel):
     revision: int = Field(ge=1, strict=True)
     alias: str | None = Field(default=None, min_length=1, max_length=128, strict=True)
     is_enabled: bool | None = Field(default=None, strict=True)
-    credential_ref: str | None = Field(default=None, pattern=r'^[a-z][a-z0-9-]{0,63}$', strict=True)
+    secret_id: SecretValue | None = None
+    secret_key: SecretValue | None = None
 
     @field_validator('alias')
     @classmethod
     def normalize_alias(cls, value):
         if value is not None and not value.strip():
-            raise ValueError('账号别名不能为空')
+            raise ValueError('昵称不能为空')
         return value.strip() if value is not None else None
 
     @model_validator(mode='after')
@@ -53,21 +55,17 @@ class AccountUpdate(BaseModel):
         supplied = self.model_fields_set - {'revision'}
         if not supplied or any(getattr(self, name) is None for name in supplied):
             raise ValueError('请提供非空的维护字段')
+        if ('secret_id' in supplied) != ('secret_key' in supplied):
+            raise ValueError('更换凭据时请同时填写 Secret ID 和 Secret Key')
         return self
 
 
 def account_data(row):
-    return {'id': str(row.id), 'uin': row.uin, 'alias': row.alias, 'credential_ref': row.credential_ref,
+    return {'id': str(row.id), 'uin': row.uin, 'alias': row.alias, 'secret_id_masked': row.secret_id_masked,
+            'secret_key_masked': row.secret_key_masked,
             'revision': row.revision, 'credential_revision': row.credential_revision, 'is_enabled': bool(row.is_enabled),
             'verification_status': row.verification_status, 'verified_at': utc_datetime(row.verified_at),
             'create_time': utc_datetime(row.create_time), 'update_time': utc_datetime(row.update_time)}
-
-
-@router.get('/credential-options', operation_id='tencent_credential_options')
-def credential_options(identity=Depends(require_action('tencent.account.read')), settings=Depends(get_settings), runtime=Depends(get_runtime)):
-    with runtime.sessions() as db:
-        require_dataset(db)
-    return {'data': CredentialRegistry(settings).options(), 'meta': {}}
 
 
 @router.get('/accounts', operation_id='tencent_account_list')
@@ -78,21 +76,20 @@ def list_accounts(identity=Depends(require_action('tencent.account.read')), runt
         return {'data': [account_data(row) for row in rows], 'meta': {}}
 
 
-def _verify(body, request, runtime, settings, transport):
+def _verify(body, request, runtime, transport):
     request.state.tencent_target = body.uin
-    registry = CredentialRegistry(settings)
-    credential = registry.resolve(body.credential_ref)
+    credential = Credential(secret_id=body.secret_id, secret_key=body.secret_key)
     with runtime.sessions() as db:
         epoch = require_dataset(db)
     gateway = TencentGateway(transport, runtime.sessions, request.state.tencent_request_id)
     gateway.verify_uin(credential, body.uin)
-    return epoch
+    return epoch, credential
 
 
 @router.post('/accounts/validate', operation_id='tencent_account_validate')
 def validate_account(body: AccountBinding, request: Request, identity=Depends(require_action('tencent.account.validate', write=True)),
-    runtime=Depends(get_runtime), settings=Depends(get_settings), transport=Depends(get_tencent_transport)):
-    epoch = _verify(body, request, runtime, settings, transport)
+    runtime=Depends(get_runtime), transport=Depends(get_tencent_transport)):
+    epoch, _ = _verify(body, request, runtime, transport)
     with runtime.sessions.begin() as db:
         require_dataset(db, epoch, lock=True)
         require_actor(db, identity)
@@ -106,23 +103,26 @@ def create_account(body: AccountCreate, request: Request, response: Response,
     with runtime.sessions() as db:
         require_dataset(db)
         if db.scalar(select(TencentAccount.id).where(TencentAccount.uin == body.uin)) is not None:
-            raise TencentError('TENCENT_ACCOUNT_EXISTS', '该腾讯云账号已登记', 409)
-    epoch = _verify(body, request, runtime, settings, transport)
+            raise TencentError('TENCENT_ACCOUNT_EXISTS', '该主账号ID已登记', 409)
+    epoch, credential = _verify(body, request, runtime, transport)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         with runtime.sessions.begin() as db:
             require_dataset(db, epoch, lock=True)
             require_actor(db, identity)
-            row = TencentAccount(uin=body.uin, alias=body.alias, credential_ref=body.credential_ref,
+            row = TencentAccount(uin=body.uin, alias=body.alias, credential_ref="",
                 credential_revision=1, is_enabled=True, verification_status='verified', verified_at=now)
+            store_credential(row, credential, settings)
             db.add(row)
             db.flush()
             db.refresh(row)
             db.add(ChangeLog(object_type='tencent_account', object_id=str(row.id), source='admin', actor=f'admin:{identity.open_id}',
-                before_data=None, after_data={'uin':row.uin,'alias':row.alias,'credential_ref':row.credential_ref,'verification_status':'verified'}, committed_at=now))
+                before_data=None, after_data={'uin':row.uin,'alias':row.alias,'verification_status':'verified'}, committed_at=now))
             value = account_data(row)
-    except IntegrityError:
-        raise TencentError('TENCENT_ACCOUNT_EXISTS', '该腾讯云账号已登记', 409) from None
+    except IntegrityError as exc:
+        if exc.orig.args[0] != 1062 or 'uk_tencent_account_uin' not in str(exc.orig):
+            raise
+        raise TencentError('TENCENT_ACCOUNT_EXISTS', '该主账号ID已登记', 409) from None
     response.headers['Location'] = '/admin/api/tencent/accounts'
     return {'data': value, 'meta': {}}
 
@@ -145,8 +145,8 @@ def update_account(account_id: int, body: AccountUpdate, request: Request,
         cost_version = _cost_capability_version(cost)
     verification = {}
     # 外部验证不持有业务行锁；同一个不可变内存凭据用于本次所有验证。
-    if body.credential_ref is not None:
-        credential = CredentialRegistry(settings).resolve(body.credential_ref)
+    if body.secret_id is not None:
+        credential = Credential(secret_id=body.secret_id, secret_key=body.secret_key)
         gateway = TencentGateway(transport, runtime.sessions, request.state.tencent_request_id)
         gateway.verify_uin(credential, uin)
         if cost_enabled:
@@ -160,7 +160,7 @@ def update_account(account_id: int, body: AccountUpdate, request: Request,
         request.state.tencent_target = row.uin
         if row.revision != body.revision:
             raise TencentError('TENCENT_ACCOUNT_CONFLICT', '账号已变更，请刷新后重试', 409)
-        if body.credential_ref is not None:
+        if body.secret_id is not None:
             current_cost = db.scalar(select(TencentSyncConfig).where(
                 TencentSyncConfig.account_id == account_id, TencentSyncConfig.business == 'cost').with_for_update(read=True))
             if _cost_capability_version(current_cost) != cost_version:
@@ -170,8 +170,8 @@ def update_account(account_id: int, body: AccountUpdate, request: Request,
         if body.alias is not None and row.alias != body.alias:
             row.alias = body.alias
             changed = True
-        if body.credential_ref is not None:
-            row.credential_ref = body.credential_ref
+        if body.secret_id is not None:
+            store_credential(row, credential, settings)
             row.verified_at = datetime.now(timezone.utc).replace(tzinfo=None)
             row.verification_status = 'verified'
             row.credential_revision += 1

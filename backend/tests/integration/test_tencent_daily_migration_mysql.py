@@ -8,7 +8,7 @@ import pytest
 from app.main import app
 from app.config import get_settings
 from app.persistence.database import CURRENT_SCHEMA_HEAD
-from test_tencent_accounts_mysql import tencent_http
+from test_tencent_accounts_mysql import detach_synthetic_credential, tencent_http
 from test_tencent_cost_mysql import cost_http
 from test_tencent_monthly_mysql import monthly
 from test_tencent_daily_mysql import daily_transport
@@ -28,8 +28,10 @@ def test_daily_migration_preserves_month_and_refuses_daily_data_loss(cost_http,m
     before=client.get(base+'/cost-periods/2026-10').json()['data']
     config=Config(str(Path(__file__).parents[2]/'alembic.ini'))
     # 公共夹具已检查13306/专库/实际8.4会话、owner即使过期、active_job_id及running静默。
+    restore = detach_synthetic_credential(sessions, account['id'])
     command.downgrade(config,'0018_tencent_monthly')
     command.upgrade(config,'head')
+    restore()
     assert client.get(base+'/cost-periods/2026-10').json()['data']==before
     assert not check_schema(sessions.kw['bind'])['errors']
     with sessions() as db:
@@ -79,7 +81,7 @@ def test_daily_downgrade_refuses_unexpressible_config_or_task_before_any_ddl(cos
                 job=db.get(TencentSyncJob,int(accepted.json()['data']['id']))
                 snapshot=job.snapshot
                 from types import SimpleNamespace
-                account_row=SimpleNamespace(id=int(account['id']),uin=account['uin'],credential_ref=account['credential_ref'],credential_revision=account['credential_revision'])
+                account_row=SimpleNamespace(id=int(account['id']),uin=account['uin'],credential_revision=account['credential_revision'])
                 from app.persistence.models import TencentSyncConfig
                 config_row=db.get(TencentSyncConfig,job.config_id)
                 job.snapshot={**snapshot,**period_snapshot(account_row,config_row,job.dataset_epoch,'2026-10',actor_id=snapshot['actor_id'],execution_identity=snapshot['execution_identity'],granularity='day',period_key='2026-10-31',accepted_at=now)}

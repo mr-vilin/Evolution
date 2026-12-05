@@ -51,7 +51,7 @@ HTML 和[生成配置](./docs/database-catalog/project.json)随仓库维护。�
 
 ## 腾讯云财务模块
 
-已实现独立账号登记与维护、当次实时余额、完整月/日周成本任务、历史回溯与范围重拉，以及费用看板和 CSV。入口仅对完成组织初始化的现有管理员开放，账号使用各自受控只读凭据。
+已实现独立账号登记与维护、当次实时余额、完整月/日周成本任务、历史回溯与范围重拉，以及费用看板和 CSV。入口仅对完成组织初始化的现有管理员开放，管理员在页面录入只读凭据，服务端核验账号归属后加密保存。[独立密钥配置与迁移](deploy/migrations/0033-tencent-credentials.md)。
 
 - [账号、余额与凭据实现](docs/architecture/tencent-finance-implementation.md)
 - [成本与恢复](docs/architecture/tencent-cost-recovery-implementation-2026-11-17.md)、[日周计划](docs/architecture/tencent-cost-daily-implementation-2026-11-17.md)、[历史范围](docs/architecture/tencent-cost-history-implementation-2026-11-17.md)

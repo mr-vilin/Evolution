@@ -1,5 +1,7 @@
 # 腾讯云财务实现与验证
 
+> 本文记录 T01 和 T02 的历史实现。自 2.0.0 起，账号凭据改为页面登记并独立加密，账号列表按行查询余额。现行凭据规则见 [ADR 0008](../adr/0008-tencent-account-credentials.md)，部署配置见 [迁移 0033](../../deploy/migrations/0033-tencent-credentials.md)。
+
 ## T01：账号首次接入（Issue #16）
 
 本次实现沿用父规格 #15 与 ADR 0004/0006。管理员白名单及真实会话为唯一准入来源，整个模块要求 DatasetState.initialization_status=complete；机器只读凭据及 sidecar 身份不获财务权限。账号注册前实际查询 DescribeAccountBalance 并严格核对 Uin；不保存其余额正文。注册外部校验结束后，在短事务中重新锁读世代及当前管理员资格，防止初始化重来、撤权或会话失效后登记。

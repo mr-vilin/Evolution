@@ -33,3 +33,20 @@ def test_account_maintenance_migration_backfills_and_preserves_account_binding(t
     command.downgrade(config, '0016_tencent_recovery')
     command.upgrade(config, 'head')
     assert client.get('/admin/api/tencent/accounts').json()['data'][0]['credential_revision'] == 9
+
+
+def test_new_credentials_block_downgrade_before_columns_are_dropped(tencent_http):
+    import pytest
+    from app.persistence.database import CURRENT_SCHEMA_HEAD
+
+    client, sessions, _ = tencent_http
+    result = client.post('/admin/api/tencent/accounts', json={
+        'uin': '10001', 'alias': '迁移保护', 'secret_id': 'synthetic-id', 'secret_key': 'synthetic-key',
+    })
+    assert result.status_code == 201
+    config = Config(str(Path(__file__).parents[2] / 'alembic.ini'))
+    with pytest.raises(RuntimeError, match='TENCENT_CREDENTIAL_DOWNGRADE_EVIDENCE'):
+        command.downgrade(config, '0032_jd_push_body')
+    with sessions() as db:
+        assert db.scalar(text('SELECT version_num FROM alembic_version')) == CURRENT_SCHEMA_HEAD
+    assert client.get('/admin/api/tencent/accounts').json()['data'] == [result.json()['data']]

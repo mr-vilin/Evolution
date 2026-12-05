@@ -9,7 +9,7 @@ import pytest
 from app.config import get_settings
 from app.main import app
 from app.persistence.database import CURRENT_SCHEMA_HEAD
-from test_tencent_accounts_mysql import tencent_http
+from test_tencent_accounts_mysql import detach_synthetic_credential, tencent_http
 from test_tencent_cost_mysql import cost_http
 from test_tencent_monthly_mysql import monthly,drain
 from test_tencent_daily_mysql import daily_transport
@@ -34,7 +34,9 @@ def test_history_migration_roundtrip_retains_existing_month_and_validates_orm_co
     accepted=client.post(base+'/cost-jobs',json={'month':'2026-10','idempotency_key':'legacy-month'})
     assert TencentCostWorker(sessions,app.dependency_overrides[get_settings](),daily_transport,now=lambda:now).run_once()
     before=client.get(base+'/cost-periods/2026-10').json()['data']
+    restore = detach_synthetic_credential(sessions, account['id'])
     command.downgrade(alembic(),'0019_tencent_daily');command.upgrade(alembic(),'head')
+    restore()
     assert client.get(base+'/cost-periods/2026-10').json()['data']==before
     assert not check_schema(sessions.kw['bind'])['errors']
     with sessions() as db:
@@ -84,6 +86,7 @@ def test_upgrade_classifies_existing_old_queue_but_preserves_both_recent_months(
     monthly(client,account,frequency='manual');base=f"/admin/api/tencent/accounts/{account['id']}"
     old=client.post(base+'/cost-jobs',json={'month':'2026-08','idempotency_key':'old-first'})
     recent=client.post(base+'/cost-jobs',json={'month':'2026-09','idempotency_key':'recent-second'})
+    restore = detach_synthetic_credential(sessions, account['id'])
     command.downgrade(alembic(), '0019_tencent_daily')
     # 0020 用 MySQL 的 UTC_TIMESTAMP() 区分近期任务，演练连接与本用例使用同一时刻。
     timestamp = int(now.replace(tzinfo=timezone.utc).timestamp())
@@ -94,6 +97,7 @@ def test_upgrade_classifies_existing_old_queue_but_preserves_both_recent_months(
     event.listen(Engine, "connect", set_migration_clock)
     try:
         command.upgrade(alembic(), 'head')
+        restore()
     finally:
         event.remove(Engine, "connect", set_migration_clock)
     seen=[]

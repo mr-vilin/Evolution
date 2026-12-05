@@ -12,7 +12,7 @@ from test_tencent_accounts_mysql import tencent_http
 def cost_http(tencent_http):
     client, sessions, calls = tencent_http
     account = client.post('/admin/api/tencent/accounts', json={
-        'uin': '10001', 'alias': '成本测试账号', 'credential_ref': 'finance-a',
+        'uin': '10001', 'alias': '成本测试账号', 'secret_id': 'synthetic-id', 'secret_key': 'synthetic-key',
     }).json()['data']
     yield client, sessions, account
 
@@ -364,7 +364,7 @@ def test_independent_configuration_can_complete_while_another_configuration_is_o
     client,sessions,account=cost_http
     enable_cost(client,account)
     app.dependency_overrides[get_tencent_transport]=lambda:lambda *_:b'{"Response":{"Uin":20002,"RequestId":"second-account"}}'
-    second=client.post('/admin/api/tencent/accounts',json={'uin':'20002','alias':'第二账号','credential_ref':'finance-b'}).json()['data']
+    second=client.post('/admin/api/tencent/accounts',json={'uin':'20002','alias':'第二账号','secret_id': 'synthetic-id-b', 'secret_key': 'synthetic-key-b'}).json()['data']
     enable_cost(client,second)
     for current,key in ((account,'a1'),(account,'a2'),(second,'b1')):
         assert client.post(f"/admin/api/tencent/accounts/{current['id']}/cost-jobs",json={'month':'2026-10','idempotency_key':key}).status_code==202

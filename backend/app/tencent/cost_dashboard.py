@@ -225,7 +225,7 @@ def export_cost(account_id: int, params: Annotated[DashboardQuery, Query()], req
         request.state.tencent_target = data['account']['uin']
     output = io.StringIO(newline='')
     writer = csv.writer(output)
-    writer.writerow(['账号UIN', '账号别名', '账月', '币种', '费用口径', '覆盖状态', '产品名称', '产品编码（BusinessCode）', '产品映射', '费用（元）', '最近成功时间（UTC）', '来源粒度', '累计截止日期'])
+    writer.writerow(['主账号ID', '昵称', '账月', '币种', '费用口径', '覆盖状态', '产品名称', '产品编码（BusinessCode）', '产品映射', '费用（元）', '最近成功时间（UTC）', '来源粒度', '累计截止日期'])
     for month in data['months']:
         common = [data['account']['uin'], csv_cell(data['account']['alias']), month['month'], data['currency'],
             '费用账单 / 总费用 / 产品', STATUS_LABELS[month['status']]]

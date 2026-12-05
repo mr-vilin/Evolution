@@ -10,7 +10,7 @@ from app.persistence.models import TencentSyncConfig, TencentSyncJob, TencentCos
 from .access import require_account, require_dataset
 from .cost_collector import PERIOD_CONTRACT
 from .cost_policy import effective_policy
-from .credentials import CredentialRegistry
+from .credentials import load_credential
 from .errors import TencentError
 
 log=logging.getLogger('evolution.tencent.cost_scheduler')
@@ -58,7 +58,7 @@ def period_snapshot(account, config, epoch, month, *, actor_id, execution_identi
     if granularity=='day':
         begin=datetime.strptime(period_key,'%Y-%m-%d');end=begin+timedelta(days=1)
     return {'handler':PERIOD_CONTRACT,'business':'cost','account_id':account.id,'uin':account.uin,
-        'credential_ref':account.credential_ref,'credential_revision':account.credential_revision,
+        'credential_revision':account.credential_revision,
         'config_id':config.id,'config_revision':config.revision,'control_revision':config.control_revision,
         'frequency':config.frequency,'currency':config.currency,'dataset_epoch':epoch,
         'actor_id':actor_id,'execution_identity':execution_identity,'month':month, 'granularity':granularity,'period_key':period_key or month,
@@ -180,7 +180,7 @@ class TencentCostScheduler:
                     if not config or not config.is_enabled or config.frequency not in {'manual','monthly','daily','weekly'}:continue
                     if config.frequency=='manual':
                         from .cost_history import continue_history
-                        CredentialRegistry(self.settings).resolve(account.credential_ref)
+                        load_credential(account, self.settings)
                         created+=continue_history(db,account,config,epoch,now,str(uuid.uuid4()),allow_discovery=False)
                         continue
                     point=scheduled_point(now,config.execution_time,config.frequency)
@@ -190,10 +190,10 @@ class TencentCostScheduler:
                         TencentSyncJob.dataset_epoch==epoch,TencentSyncJob.kind=='batch',TencentSyncJob.idempotency_key==key).with_for_update())
                     if existing is not None:
                         from .cost_history import continue_history
-                        CredentialRegistry(self.settings).resolve(account.credential_ref)
+                        load_credential(account, self.settings)
                         created+=continue_history(db,account,config,epoch,now,str(uuid.uuid4()))
                         continue
-                    CredentialRegistry(self.settings).resolve(account.credential_ref)
+                    load_credential(account, self.settings)
                     _,new=accept_batch(db,account,config,epoch,key,now,actor_id='system:tencent-'+config.frequency,
                         execution_identity='system-'+config.frequency,request_id=str(uuid.uuid4()),point=point)
                     created+=new

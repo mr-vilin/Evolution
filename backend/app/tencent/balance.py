@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from app.config import get_settings
 from app.dependencies import get_runtime
 from .access import require_action, require_account, require_dataset, require_actor
-from .credentials import CredentialRegistry
+from .credentials import load_credential
 from .errors import TencentError
 from .audit import rate_window_cutoff
 from .gateway import TencentGateway, get_tencent_transport
@@ -44,15 +44,15 @@ def query_balance(account_id: int, request: Request, identity=Depends(require_ac
     with runtime.sessions() as db:
         epoch = require_dataset(db)
         account = require_account(db, account_id)
-        uin, alias, revision, credential_ref = account.uin, account.alias, account.credential_revision, account.credential_ref
+        uin, alias, revision = account.uin, account.alias, account.credential_revision
+        credential = load_credential(account, settings)
     request.state.tencent_target = uin
-    credential = CredentialRegistry(settings).resolve(credential_ref)
     with balance_slot(runtime.sessions, uin):
         response = TencentGateway(transport, runtime.sessions, request.state.tencent_request_id).call(
             credential, 'DescribeAccountBalance', {}, target=uin)
     actual = response.get('Uin')
     if isinstance(actual, bool) or not isinstance(actual, (str, int)) or str(actual) != uin:
-        raise TencentError('TENCENT_ACCOUNT_MISMATCH', '凭据归属与账号 UIN 不一致', 422)
+        raise TencentError('TENCENT_ACCOUNT_MISMATCH', '凭据归属与主账号ID不一致', 422)
     amounts = {key: amount_yuan(response.get(field)) for key, field in MONEY_FIELDS.items()}
     if response.get('TempCredit') is not None:
         amounts['temp_credit'] = amount_yuan(response['TempCredit'])

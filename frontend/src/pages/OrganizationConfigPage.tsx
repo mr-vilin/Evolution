@@ -66,8 +66,8 @@ function ReconcileSettings() {
       <SettingRow label="启用每日核对">{editing
         ? <Form.Item name="enabled" valuePropName="checked"><Switch aria-label="启用每日核对" /></Form.Item>
         : data.enabled ? '已启用' : '已停用'}</SettingRow>
-      <SettingRow label="执行时间（北京时间）">{editing
-        ? <Form.Item name="local_time" rules={[{ required: true, message: '请选择执行时间' }]}><TimePicker aria-label="执行时间（北京时间）" format="HH:mm" minuteStep={5} /></Form.Item>
+      <SettingRow label="执行时间">{editing
+        ? <Form.Item name="local_time" rules={[{ required: true, message: '请选择执行时间' }]}><TimePicker aria-label="执行时间" format="HH:mm" minuteStep={5} /></Form.Item>
         : data.local_time}</SettingRow>
       <SettingRow label="时区">{data.timezone}</SettingRow>
       <SettingRow label="更新时间">{formatTableTime(data.updated_at)}</SettingRow>

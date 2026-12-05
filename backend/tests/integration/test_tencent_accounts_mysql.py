@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from cryptography.fernet import Fernet
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, text, select, inspect
@@ -59,7 +60,7 @@ def tencent_http(request):
         state.initialization_status = 'complete'
         state.dataset_epoch = 'tencent-account-test'
     issued = identities.create_session('tencent-admin', 'test-csrf', now + timedelta(hours=1), now)
-    settings = Settings(session_secret='test-pepper', tencent_credentials='{"finance-a":{"label":"生产只读账号 A","secret_id":"synthetic-id","secret_key":"synthetic-key"},"finance-b":{"label":"生产只读账号 B","secret_id":"synthetic-id-b","secret_key":"synthetic-key-b"}}')
+    settings = Settings(session_secret='test-pepper', tencent_credential_encryption_key=Fernet.generate_key().decode())
     calls = []
     def transport(credential, action, params):
         calls.append((action, params))
@@ -89,11 +90,17 @@ def tencent_http(request):
 
 def test_admin_registers_verified_account_and_can_read_it_without_secrets(tencent_http):
     client, sessions, calls = tencent_http
-    response = client.post('/admin/api/tencent/accounts', json={'uin':'10001','alias':'主账号','credential_ref':'finance-a'})
+    response = client.post('/admin/api/tencent/accounts', json={'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert response.status_code == 201, response.text
     account = response.json()['data']
     assert account['uin'] == '10001'
     assert account['alias'] == '主账号'
+    assert account['secret_id_masked'] == 'synt****c-id'
+    assert account['secret_key_masked'] == 'synt****-key'
+    with sessions() as db:
+        row = db.get(TencentAccount, int(account['id']))
+        assert row.credential_ciphertext and 'synthetic' not in row.credential_ciphertext
+    assert 'synthetic-id' not in response.text
     assert account['verification_status'] == 'verified'
     assert account['is_enabled'] is True
     assert client.get('/admin/api/tencent/accounts').json()['data'] == [account]
@@ -102,10 +109,10 @@ def test_admin_registers_verified_account_and_can_read_it_without_secrets(tencen
     assert 'RealBalance' not in response.text
     assert response.headers['cache-control'] == 'no-store'
 
-@pytest.mark.parametrize('path,method', [('/admin/api/tencent/accounts','get'),('/admin/api/tencent/credential-options','get'),('/admin/api/tencent/accounts','post'),('/admin/api/tencent/accounts/validate','post')])
+@pytest.mark.parametrize('path,method', [('/admin/api/tencent/accounts','get'),('/admin/api/tencent/accounts','post'),('/admin/api/tencent/accounts/validate','post')])
 def test_other_identities_and_csrf_cannot_bypass_server_gate(tencent_http, path, method):
     client, sessions, calls = tencent_http
-    kwargs = {'json':{'uin':'10001','alias':'主账号','credential_ref':'finance-a'}} if method == 'post' else {}
+    kwargs = {'json':{'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}} if method == 'post' else {}
     client.cookies.clear()
     client.headers['Authorization'] = 'Bearer machine.synthetic'
     response = getattr(client, method)(path, **kwargs)
@@ -120,7 +127,7 @@ def test_other_identities_and_csrf_cannot_bypass_server_gate(tencent_http, path,
 
 def test_registration_rejects_csrf_and_uninitialized_state_without_outbound_call(tencent_http):
     client, sessions, calls = tencent_http
-    body = {'uin':'10001','alias':'主账号','credential_ref':'finance-a'}
+    body = {'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}
     client.headers.pop('X-CSRF-Token')
     assert client.post('/admin/api/tencent/accounts',json=body).json()['error']['code'] == 'CSRF_REQUIRED'
     client.headers['X-CSRF-Token'] = 'test-csrf'
@@ -134,22 +141,22 @@ def test_registration_rejects_csrf_and_uninitialized_state_without_outbound_call
 
 def test_mismatched_uin_and_uncontrolled_reference_never_register(tencent_http):
     client, sessions, calls = tencent_http
-    mismatch = client.post('/admin/api/tencent/accounts',json={'uin':'20002','alias':'错误账号','credential_ref':'finance-a'})
+    mismatch = client.post('/admin/api/tencent/accounts',json={'uin':'20002','alias':'错误账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert mismatch.status_code == 422
     assert mismatch.json()['error']['code'] == 'TENCENT_ACCOUNT_MISMATCH'
     invalid = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'错误引用','credential_ref':'unregistered-ref'})
     assert invalid.status_code == 422
-    assert invalid.json()['error']['code'] == 'TENCENT_CREDENTIAL_REF_INVALID'
+    assert invalid.json()['error']['code'] == 'VALIDATION_ERROR'
     assert client.get('/admin/api/tencent/accounts').json()['data'] == []
     assert len(calls) == 1
 
 
 def test_repeated_account_is_rejected_without_revalidating_and_identity_cannot_be_rebound(tencent_http):
     client, sessions, calls = tencent_http
-    body = {'uin':'10001','alias':'主账号','credential_ref':'finance-a'}
+    body = {'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}
     first = client.post('/admin/api/tencent/accounts',json=body)
     assert first.status_code == 201
-    assert client.post('/admin/api/tencent/accounts',json={**body,'credential_ref':'finance-b'}).status_code == 409
+    assert client.post('/admin/api/tencent/accounts',json={**body,'secret_id': 'synthetic-id-b', 'secret_key': 'synthetic-key-b'}).status_code == 409
     assert client.patch('/admin/api/tencent/accounts/'+first.json()['data']['id'],json={'uin':'20002'}).status_code == 422
     assert len(calls) == 1
     assert len(client.get('/admin/api/tencent/accounts').json()['data']) == 1
@@ -157,7 +164,7 @@ def test_repeated_account_is_rejected_without_revalidating_and_identity_cannot_b
 
 def test_validation_does_not_create_account_or_balance_history_and_audits_each_actual_call(tencent_http):
     client, sessions, calls = tencent_http
-    response = client.post('/admin/api/tencent/accounts/validate',json={'uin':'10001','credential_ref':'finance-a'})
+    response = client.post('/admin/api/tencent/accounts/validate',json={'uin':'10001','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert response.status_code == 200
     assert client.get('/admin/api/tencent/accounts').json()['data'] == []
     with sessions() as db:
@@ -178,16 +185,14 @@ def test_epoch_change_during_verification_prevents_registration(tencent_http):
             db.get(DatasetState,1).dataset_epoch = 'next-epoch'
         return b'{"Response":{"Uin":10001,"RequestId":"synthetic-request"}}'
     app.dependency_overrides[get_tencent_transport] = lambda: changed
-    response = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'主账号','credential_ref':'finance-a'})
+    response = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert response.status_code == 409
     assert response.json()['error']['code'] == 'DATASET_CHANGED'
     assert client.get('/admin/api/tencent/accounts').json()['data'] == []
 
 
-def test_non_admin_session_is_rejected_and_reference_options_only_expose_labels(tencent_http):
+def test_non_admin_session_is_rejected(tencent_http):
     client, sessions, calls = tencent_http
-    response = client.get('/admin/api/tencent/credential-options')
-    assert response.json()['data'] == [{'value':'finance-a','label':'生产只读账号 A'},{'value':'finance-b','label':'生产只读账号 B'}]
     with sessions.begin() as db:
         db.execute(delete(AdminAllowlist))
     assert client.get('/admin/api/tencent/accounts').status_code == 401
@@ -202,7 +207,7 @@ def test_admin_revoked_while_external_verification_is_in_flight_cannot_register(
             db.execute(delete(AdminAllowlist))
         return b'{"Response":{"Uin":10001,"RequestId":"synthetic-request"}}'
     app.dependency_overrides[get_tencent_transport] = lambda: revoked
-    response = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'主账号','credential_ref':'finance-a'})
+    response = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert response.status_code == 401
     with sessions() as db:
         assert db.query(TencentAccount).count() == 0
@@ -221,7 +226,7 @@ def test_official_sdk_raw_http_boundary_registers_without_generated_float_conver
         return response
     monkeypatch.setattr(requests.Session, 'request', http_send)
     del app.dependency_overrides[get_tencent_transport]
-    response = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'主账号','credential_ref':'finance-a'})
+    response = client.post('/admin/api/tencent/accounts',json={'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'})
     assert response.status_code == 201, response.text
     assert sent == ['DescribeAccountBalance']
 
@@ -235,7 +240,7 @@ def test_concurrent_registration_keeps_one_account_and_each_request_is_audited(t
         barrier.wait(timeout=5)
         return b'{"Response":{"Uin":10001,"RequestId":"concurrent-request"}}'
     app.dependency_overrides[get_tencent_transport] = lambda: concurrent
-    body = {'uin':'10001','alias':'主账号','credential_ref':'finance-a'}
+    body = {'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: client.post('/admin/api/tencent/accounts',json=body).status_code, range(2)))
     assert sorted(results) == [201,409]
@@ -277,3 +282,35 @@ def test_actual_mysql_new_tables_preserve_character_sets_comments_and_immutable_
         assert next(row for row in columns if row.TABLE_NAME=='tencent_account' and row.COLUMN_NAME=='uin').COLLATION_NAME == 'utf8mb4_general_ci'
         tables = db.execute(text("SELECT ENGINE,TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tencent_account','tencent_api_call')")).all()
         assert len(tables)==2 and all(tuple(row)==('InnoDB','utf8mb4_general_ci') for row in tables)
+
+def test_credentials_require_independent_key_and_safe_validation(tencent_http):
+    client, sessions, _ = tencent_http
+    settings = app.dependency_overrides[get_settings]()
+    body = {'uin': '10001', 'alias': '主账号', 'secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}
+    invalid = client.post('/admin/api/tencent/accounts', json={**body, 'secret_key': 'synt****-key'})
+    assert invalid.status_code == 422 and 'synthetic-id' not in invalid.text
+    malformed = client.post('/admin/api/tencent/accounts', json={**body, 'synthetic-key': 'extra'})
+    assert malformed.status_code == 422
+    assert 'synthetic-key' not in malformed.text and 'synthetic-id' not in malformed.text
+    app.dependency_overrides[get_settings] = lambda: settings.model_copy(update={'tencent_credential_encryption_key': None})
+    failed = client.post('/admin/api/tencent/accounts', json=body)
+    assert failed.status_code == 503 and 'synthetic' not in failed.text
+    with sessions() as db:
+        assert not db.query(TencentAccount).count()
+
+
+def detach_synthetic_credential(sessions, account_id):
+    """旧版本迁移演练临时移出合成凭据，升级回 head 后恢复测试前的绑定。"""
+    with sessions.begin() as db:
+        account = db.get(TencentAccount, int(account_id))
+        ciphertext = account.credential_ciphertext
+        masks = (account.secret_id_masked, account.secret_key_masked)
+        account.credential_ciphertext = account.secret_id_masked = account.secret_key_masked = None
+
+    def restore():
+        with sessions.begin() as db:
+            account = db.get(TencentAccount, int(account_id))
+            account.credential_ciphertext = ciphertext
+            account.secret_id_masked, account.secret_key_masked = masks
+
+    return restore

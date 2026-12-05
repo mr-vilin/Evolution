@@ -86,6 +86,12 @@ async def database_error_handler(request: Request, exc: SQLAlchemyError):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
+    operation = getattr(request.scope.get('route'), 'operation_id', None)
+    if operation in {
+        'tencent_account_create', 'tencent_account_update', 'tencent_account_validate',
+    }:
+        # Pydantic 的 loc 可能含客户端自定义键，报文解析错误也只返回固定文案。
+        return error("VALIDATION_ERROR", "请求参数无效，请检查账号字段及完整凭据", 422)
     fields = [{"loc": item.get("loc"), "type": item.get("type"), "msg": item.get("msg")} for item in exc.errors()]
     return error("VALIDATION_ERROR", "请求参数无效", 422, fields=fields)
 
