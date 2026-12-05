@@ -1,15 +1,17 @@
 import { useMemo, useState } from 'react';
 import { Alert, App, Button, Form, Input, Modal, Space, Spin, Tag, Tooltip } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { EditOutlined, PlusOutlined, ReloadOutlined, WalletOutlined } from '@ant-design/icons';
+import { EditOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
+import { TableActionButton } from '../components/TableActionButton';
 import { TencentCostTableCard } from '../components/TencentCostTableCard';
 import { useTencentSort, timeValue, TencentTime } from '../components/tencentPresentation';
 import { ApiError, request } from '../services/http';
 import { useResource } from '../services/useResource';
 import { TencentCredentialFields } from './TencentCredentialFields';
 import { TencentAccountMaintenance } from './TencentAccountMaintenance';
+import { TencentBalanceModal } from './TencentBalancePage';
 import { canQueryBalance, useTencentAccountBalances } from './useTencentAccountBalances';
 
 export interface TencentAccount {
@@ -47,6 +49,7 @@ export function TencentAccountsPage() {
   const { message } = App.useApp();
   const [form] = Form.useForm<AccountForm>();
   const [open, setOpen] = useState(false);
+  const [balanceAccountId, setBalanceAccountId] = useState<string>();
   const [editing, setEditing] = useState<TencentAccount | null>(null);
   const [maintenanceNotice, setMaintenanceNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -91,7 +94,7 @@ export function TencentAccountsPage() {
     { key:'status',title:'状态',render:(_,row) => <Tag color={row.is_enabled && row.verification_status === 'verified' ? 'success' : 'default'}>{row.is_enabled ? row.verification_status === 'verified' ? '已验证 / 启用' : '待验证' : '已停用'}</Tag>,width:150 },
     { key:'verified',...sorting.column('verified'),title:'验证时间',dataIndex:'verified_at',render:value => <TencentTime value={value} />,width:190 },
     { key:'created',...sorting.column('created'),title:'登记时间',dataIndex:'create_time',render:value => <TencentTime value={value} />,width:190 },
-    { key:'actions',title:'操作',fixed:'right',width:96,render:(_,row) => <Space size={8}><Tooltip title="实时余额"><Button type="text" aria-label="实时余额" icon={<WalletOutlined />} href={`/tencent/accounts/${encodeURIComponent(row.id)}/balance`} disabled={!canQueryBalance(row)} /></Tooltip><Tooltip title="维护账号"><Button type="text" aria-label="维护账号" icon={<EditOutlined />} onClick={() => setEditing(row)} /></Tooltip></Space> },
+    { key:'actions',title:'操作',fixed:'right',width:96,render:(_,row) => <Space size={8}><TableActionButton tooltip="实时余额" aria-label="实时余额" icon={<EyeOutlined />} disabled={!canQueryBalance(row)} onClick={() => setBalanceAccountId(row.id)} /><Tooltip title="维护账号"><Button type="text" aria-label="维护账号" icon={<EditOutlined />} onClick={() => setEditing(row)} /></Tooltip></Space> },
   ];
   return <PageHeader area="腾讯云管理" title="账号管理" description="登记各自独立的腾讯云账号，分别查看费用和实时余额。">
     {maintenanceNotice && <Alert type="warning" showIcon title={maintenanceNotice} style={{marginBottom:16}} />}
@@ -112,6 +115,7 @@ export function TencentAccountsPage() {
         </Form>
       {feedback && <Alert showIcon type={feedback.type} title={feedback.text} />}
     </Modal>
+    <TencentBalanceModal accountId={balanceAccountId} onClose={() => setBalanceAccountId(undefined)} />
     {editing && <TencentAccountMaintenance account={editing} onReload={() => {setEditing(null);accounts.reload();}} onCancel={() => setEditing(null)} onSaved={warning => {setMaintenanceNotice(warning ?? '');setEditing(null);accounts.reload();}} />}
   </PageHeader>;
 }
