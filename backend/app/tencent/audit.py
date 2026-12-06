@@ -157,6 +157,7 @@ def _route_action(method, route):
             ('GET','/admin/api/tencent/accounts/{account_id}/cost-config'):'tencent.cost.read',
             ('PUT','/admin/api/tencent/accounts/{account_id}/cost-config'):'tencent.config.update',
             ('POST','/admin/api/tencent/accounts/{account_id}/cost-batches'):'tencent.cost.rerun',
+            ('POST','/admin/api/tencent/accounts/{account_id}/collection-months'):'tencent.cost.rerun',
             ('POST','/admin/api/tencent/accounts/{account_id}/cost-jobs'):'tencent.cost.rerun',
             ('GET','/admin/api/tencent/accounts/{account_id}/cost-jobs'):'tencent.job.read',
             ('POST','/admin/api/tencent/cost-jobs/{job_id}/rerun'):'tencent.cost.rerun',

@@ -15,7 +15,7 @@ export default [
   { path: '/tencent/accounts', name: '账号管理', icon: 'CloudOutlined', component: './TencentAccountsPage' },
   { path: '/tencent/accounts/:id/balance', name: '实时余额', component: './TencentBalancePage', hideInMenu: true, parentKeys: ['/tencent-management', '/tencent/accounts'] },
   { path: '/tencent/cost-dashboard', name: '费用看板', icon: 'LineChartOutlined', component: './TencentCostDashboardPage' },
-  { path: '/tencent/costs', name: '成本看板', icon: 'BarChartOutlined', component: './TencentCostPage' },
+  { path: '/tencent/costs', name: '数据采集', icon: 'BarChartOutlined', component: './TencentCostPage' },
   { path: '/jd/authorizations', name: '京东授权', icon: 'KeyOutlined', component: './JdAuthorizationsPage' },
   { path: '/settings', name: '管理设置', icon: 'SettingOutlined', component: './SettingsPage' },
   { path: '/system-info', name: '系统信息', icon: 'InfoCircleOutlined', component: './SystemInfoPage' },

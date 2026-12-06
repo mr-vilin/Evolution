@@ -18,7 +18,7 @@ it('区分逻辑任务和逐次事实，展示完整脱敏输入及真实回执�
     { id: 'b', attempt_no: 2, status: 'succeeded', return_state: 'VALUE', execution_input: { month: '2026-10', config_revision: 2 },
       execution_output: { status: 'committed', row_count: 2, total: '12.00000000', currency: 'CNY', request_ids: ['original-id-a', 'original-id-b'] } },
   ] }} /></App>);
-  expect(screen.getByText('逻辑任务状态')).toBeVisible();
+  expect(screen.getByText('任务状态')).toBeVisible();
   expect(screen.getAllByText('已成功提交')[0]).toBeVisible();
   expect(screen.getByText('original-id-a')).toBeVisible();
   expect(screen.getByText('original-id-b')).toBeVisible();

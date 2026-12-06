@@ -168,7 +168,8 @@ class TencentCostScheduler:
             state=db.get(DatasetState,1)
             if not state or state.initialization_status!='complete':return 0
             ids=list(db.scalars(select(TencentSyncConfig.id).where(TencentSyncConfig.is_enabled.is_(True),
-                TencentSyncConfig.business=='cost',TencentSyncConfig.frequency.in_(['manual','monthly','daily','weekly']))))
+                TencentSyncConfig.business=='cost',TencentSyncConfig.frequency.in_(['collection','manual','monthly','daily','weekly']),
+                or_(TencentSyncConfig.next_collection_at.is_(None), TencentSyncConfig.next_collection_at<=now))))
         for config_id in ids:
             try:
                 with self.sessions.begin() as db:
@@ -177,7 +178,11 @@ class TencentCostScheduler:
                     if hint is None:continue
                     account=require_account(db,hint.account_id,epoch=epoch,lock=True)
                     config=db.scalar(select(TencentSyncConfig).where(TencentSyncConfig.id==config_id).with_for_update().execution_options(populate_existing=True))
-                    if not config or not config.is_enabled or config.frequency not in {'manual','monthly','daily','weekly'}:continue
+                    if not config or not config.is_enabled:continue
+                    if config.frequency == 'collection':
+                        from .collection import schedule
+                        created += schedule(db, account, config, epoch, now)
+                        continue
                     if config.frequency=='manual':
                         from .cost_history import continue_history
                         load_credential(account, self.settings)

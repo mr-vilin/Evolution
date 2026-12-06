@@ -12,11 +12,19 @@ export interface CostAttempt {
 }
 export interface CostScopePeriod {granularity:string;period_key:string;month?:string;begin?:string;end_exclusive?:string;expansion_reason?:string|null}
 export interface CostJob {
+  task_type?:string; display_status?:string; started_at?:string | null; finished_at?:string | null;
+  reconciliation?:{missing_days:number;total:string;difference:string | null} | null;
   requested_scope?: {scope:string;start_date?:string;end_date?:string}; requested_periods?: CostScopePeriod[]; scope_status?:string; earlier_history_unknown?:boolean; expanded?:boolean; expansion_reasons?:string[]; not_due?:Array<string|CostScopePeriod>; outside_known_source_window?:Array<string|CostScopePeriod>;
   id: string; month: string | null; granularity?: 'day' | 'month'; period_key?: string; periods?: CostScopePeriod[]; deferred_periods?: Array<string|CostScopePeriod>; blocked_periods?: Array<{period_key:string;reason_code:string}>; kind?: 'batch' | 'period'; parent_job_id?: string | null; children?: CostJob[]; deferred_months?: string[]; blocked_months?: Array<{month:string;reason_code:string}>; months?: string[]; scheduled_at?: string | null; status: string; error_code?: string | null; source_job_id?: string | null;
   next_attempt_at?: string | null; deadline_at?: string | null; queue_deadline_at?: string | null; attempts?: CostAttempt[];
 }
-export const costStatuses: Record<string, string> = { pending:'等待执行',running:'正在采集',retry_wait:'等待自动重试',succeeded:'已成功提交',failed:'执行失败',unknown:'结果未知',partial_failed:'部分失败，仍有缺口',no_work:'无待同步期间' };
+export const costStatuses: Record<string, string> = { pending:'等待执行',waiting_daily:'等待每日采集结束',waiting_previous:'等待前一月份结束',stopped:'已停止',running:'正在采集',retry_wait:'等待自动重试',succeeded:'已成功提交',failed:'执行失败',unknown:'结果未知',partial_failed:'部分失败，仍有缺口',no_work:'无待同步期间' };
+export function costJobReason(code?:string | null) {
+  if (code==='TENCENT_COLLECTION_DISABLED') return '自动采集已关闭';
+  if (code==='TENCENT_COLLECTION_REPLACED') return '已切换到新的自动采集计划';
+  if (code==='TENCENT_COST_ZERO_UNCONFIRMED') return '腾讯云暂未提供可确认的费用';
+  return code || '-';
+}
 export function costStatusTag(status: string) {
   return <Tag color={status === 'succeeded' ? 'success' : status === 'failed' ? 'error' : status === 'partial_failed' ? 'warning' : status === 'running' ? 'processing' : status === 'retry_wait' || status === 'unknown' ? 'warning' : 'default'}>{costStatuses[status] ?? '未知状态'}</Tag>;
 }
@@ -64,9 +72,12 @@ export function TencentCostJobDetail({ job, canRerun, onRerun }: { job: CostJob;
   return <Space orientation="vertical" size={16} style={{width:'100%'}}>
     <Descriptions column={{xs:1,md:2}} items={[
       {key:'job',label:'逻辑任务',children:`#${job.id} / ${job.kind === 'batch' ? '费用父批次' : `${job.period_key ?? job.month}${job.granularity==='day' ? '（单日）' : ''}`}`},
-      {key:'status',label:'逻辑任务状态',children:costStatusTag(job.status)},
+      {key:'status',label:'任务状态',children:costStatusTag(job.display_status ?? job.status)},
+      {key:'planned',label:'计划时间',children:time(job.scheduled_at)},
+      {key:'started',label:'实际开始时间',children:time(job.started_at)},
+      {key:'finished',label:'完成时间',children:time(job.finished_at)},
       {key:'source',label:'原任务',children:job.source_job_id ? `#${job.source_job_id}` : '-'},
-      {key:'reason',label:'最近原因',children:job.error_code ?? '-'},
+      {key:'reason',label:'最近原因',children:costJobReason(job.error_code)},
       {key:'next',label:'下次重试时间',children:time(job.next_attempt_at)},
       {key:'deadline',label:'执行轮次截止',children:time(job.deadline_at)},
       {key:'queue',label:'首次领取等待截止',children:time(job.queue_deadline_at)},
@@ -110,7 +121,7 @@ export function TencentCostJobDetail({ job, canRerun, onRerun }: { job: CostJob;
         {attempt.failure_evidence && <section aria-label="安全失败或恢复证据"><h3 className="section-title">安全失败或恢复证据</h3><EvidenceValue value={attempt.failure_evidence} /></section>}
       </Space>,
     }))} />)}
-    {job.kind !== 'batch' && ['succeeded','failed'].includes(job.status) && <Form layout="vertical">
+    {job.kind !== 'batch' && (job.status==='failed' || (!job.task_type && job.status==='succeeded')) && <Form layout="vertical">
       <Form.Item label="重跑原因"><Select aria-label="重跑原因" value={reason} disabled={busy || !canRerun} onChange={setReason} style={{maxWidth:320}} options={[{value:'after_fix',label:'已修复失败原因'},{value:'refresh_result',label:'重新获取该期间最新结果'}]} /></Form.Item>
       <Button aria-label="人工重跑" loading={busy} disabled={!canRerun} onClick={() => void rerun()}>人工重跑</Button>
     </Form>}
