@@ -61,6 +61,14 @@ def test_disabling_and_reenabling_fences_queued_work_and_preserves_successful_co
     assert run_job(client, sessions, account, 'after-reenable')['status'] == 'succeeded'
 
 
+def rotation_response(action):
+    if action == 'DescribeCostExplorerSummary':
+        return b'{"Response":{"Total":0,"Detail":[],"RequestId":"rotation-cost"}}'
+    if action == 'DescribeBillSummaryByProduct':
+        return b'{"Response":{"Ready":0,"RequestId":"rotation-summary"}}'
+    return b'{"Response":{"Uin":10001,"RequestId":"rotation-owner"}}'
+
+
 def test_credential_rotation_requires_same_uin_and_keeps_original_binding_on_failure(tencent_http):
     from app.main import app
     from app.tencent.gateway import get_tencent_transport
@@ -75,7 +83,7 @@ def test_credential_rotation_requires_same_uin_and_keeps_original_binding_on_fai
     seen = []
     def same_owner(credential, action, params):
         seen.append((credential.secret_id.get_secret_value(), action))
-        return b'{"Response":{"Uin":10001,"RequestId":"same-owner"}}'
+        return rotation_response(action)
     app.dependency_overrides[get_tencent_transport] = lambda: same_owner
     rotated = client.patch(path, json={'revision': 1, 'secret_id': 'synthetic-id-b', 'secret_key': 'synthetic-key-b'})
     assert rotated.status_code == 200, rotated.text
@@ -83,7 +91,8 @@ def test_credential_rotation_requires_same_uin_and_keeps_original_binding_on_fai
     assert data['uin'] == '10001'
     assert data['secret_id_masked'] == 'synt****id-b'
     assert data['revision'] == 2 and data['credential_revision'] == 2
-    assert seen == [('synthetic-id-b', 'DescribeAccountBalance')]
+    assert seen == [('synthetic-id-b', action) for action in
+                    ('DescribeAccountBalance', 'DescribeCostExplorerSummary', 'DescribeBillSummaryByProduct')]
     assert 'synthetic-key' not in rotated.text
 
 
@@ -126,6 +135,10 @@ def test_rotation_rechecks_current_qualification_after_external_validation(tence
     client, sessions, calls = tencent_http
     account = client.post('/admin/api/tencent/accounts', json={'uin': '10001', 'alias': '主账号', 'secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}).json()['data']
     path = '/admin/api/tencent/accounts/' + account['id']
+    if change == 'enable-cost':
+        initial_off = client.put(path + '/cost-config', json={'revision': 0, 'is_enabled': False,
+                                                              'frequency': 'manual', 'currency': 'CNY'})
+        assert initial_off.status_code == 200, initial_off.text
     if change == 'toggle-cost':
         enable_cost(client, account)
     changed = False
@@ -134,7 +147,9 @@ def test_rotation_rechecks_current_qualification_after_external_validation(tence
         if not changed:
             changed = True
             if change == 'enable-cost':
-                enable_cost(client, account)
+                on = client.put(path + '/cost-config', json={'revision': initial_off.json()['data']['revision'],
+                                                            'is_enabled': True, 'frequency': 'manual', 'currency': 'CNY'})
+                assert on.status_code == 200, on.text
             if change == 'toggle-cost':
                 off = client.put(path + '/cost-config', json={'revision': 1, 'is_enabled': False, 'frequency': 'manual', 'currency': 'CNY'})
                 assert off.status_code == 200
@@ -187,7 +202,7 @@ def test_balance_inflight_uses_security_fence_but_survives_alias_edit(tencent_ht
                 changed = client.patch(path, json={'revision': 2, 'is_enabled': True})
             else:
                 # 已进入的余额调用保留自己的传输；轮换使用当前新请求的传输。
-                app.dependency_overrides[get_tencent_transport] = lambda: lambda *_: BALANCE
+                app.dependency_overrides[get_tencent_transport] = lambda: lambda _, action, __: rotation_response(action)
                 changed = client.patch(path, json={'revision': 1, 'secret_id': 'synthetic-id-b', 'secret_key': 'synthetic-key-b'})
             assert changed.status_code == 200, changed.text
         finally:
@@ -365,9 +380,10 @@ def test_concurrent_rotations_publish_once_and_record_each_actual_request(tencen
     client, sessions, calls = tencent_http
     account = client.post('/admin/api/tencent/accounts', json={'uin':'10001','alias':'主账号','secret_id': 'synthetic-id', 'secret_key': 'synthetic-key'}).json()['data']
     barrier = Barrier(2)
-    def together(*_):
-        barrier.wait(timeout=10)
-        return b'{"Response":{"Uin":10001,"RequestId":"parallel-rotation"}}'
+    def together(_, action, __):
+        if action == 'DescribeAccountBalance':
+            barrier.wait(timeout=10)
+        return rotation_response(action)
     app.dependency_overrides[get_tencent_transport] = lambda: together
     path = '/admin/api/tencent/accounts/' + account['id']
     with ThreadPoolExecutor(max_workers=2) as pool:
