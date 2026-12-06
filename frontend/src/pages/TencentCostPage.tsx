@@ -92,7 +92,9 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
           options={Array.from({length:29},(_,i)=>({value:i+3,label:(i+3)+' 日'}))}
           onChange={value=>void save(current.is_enabled,value)} /></Space>
       </Space>
-      <p className="secondary-text">北京时间每天 00:00 采集昨日费用。对账日 01:00 安排核对上月账单，等当天每日采集结束后执行。短月按月末核对。</p>
+      <p className="secondary-text">每天北京时间 00:00 采集昨日费用。对账日 01:00 安排核对上月账单，等当天的每日采集成功或用完重试次数后再执行。</p>
+      <p className="secondary-text">腾讯云成本分析在每月 2 日中午 12:00 后可查到上月完整费用，因此最早可选 3 日对账，默认也是 3 日。</p>
+      <p className="secondary-text">如果当月没有所选日期，就在当月最后一天对账。例如选 31 日，2 月按 28 日（闰年 29 日），3 月按 31 日，4 月按 30 日。</p>
     </>}</ResourceState></Card>
     <TencentCostTableCard<CostJob> atPageEnd title="采集任务" rowKey="id" columns={columns}
       loading={jobs.loading} dataSource={jobs.data ?? []} scroll={{x:1000}}
