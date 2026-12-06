@@ -1,144 +1,133 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Descriptions, Form, Input, Select, Space, Switch, Tag } from 'antd';
+import { Alert, App, Button, Card, DatePicker, Form, Modal, Select, Space, Switch } from 'antd';
 import type { TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
 import { TencentCostTableCard } from '../components/TencentCostTableCard';
-import { useTencentSort, decimalValue, formatTencentTime } from '../components/tencentPresentation';
-import { request } from '../services/http';
+import { TencentTime } from '../components/tencentPresentation';
+import { TencentCostJobDetail, costJobReason, costStatusTag, costStatuses, type CostJob } from '../components/TencentCostJobDetail';
+import { query, request } from '../services/http';
 import { useResource } from '../services/useResource';
 import type { TencentAccount } from './TencentAccountsPage';
-import { TencentCostJobDetail, costStatusTag as statusTag, costStatuses as statuses, type CostJob } from '../components/TencentCostJobDetail';
 
-import { TencentCostHistoryPanel } from '../components/TencentCostHistoryPanel';
-import { TencentCostPolicyFields, defaultCostPolicy, costPolicyErrors, type CostPolicy } from '../components/TencentCostPolicyFields';
+interface CostConfig { revision:number; is_enabled:boolean; reconcile_day:number; latest_eligible_month:string }
+const types: Record<string,string> = {daily:'每日采集',monthly:'每月核对',manual:'手工采集'};
+const options = (values:Record<string,string>) => Object.entries(values).map(([value,label])=>({value,label}));
 
-interface CostConfig { run_policy?: CostPolicy; revision: number; is_enabled: boolean; frequency: 'manual' | 'monthly' | 'daily' | 'weekly'; execution_time?: string; next_execution_at?: string | null; last_success_period?: string | null; last_success_month?: string | null; last_success_at?: string | null; currency: 'CNY'; latest_eligible_month: string; latest_eligible_date?: string }
-interface CostItem { id: string; source_name: string; business_code: string | null; mapping_status: string; amount: string }
-interface Period { granularity?: string; covered_through?: string; missing_dates?: string[]; id: string; month: string; currency: string; total: string; coverage: { status: string; zero_evidence?: string | null }; latest_job_id: string; items: CostItem[] }
-function CostAccountPanel({ account }: { account: TencentAccount }) {
+function CostAccountPanel({account}:{account:TencentAccount}) {
   const base = `/admin/api/tencent/accounts/${account.id}`;
-  const config = useResource<CostConfig>(`${base}/cost-config`, true);
-  const jobs = useResource<CostJob[]>(`${base}/cost-jobs`, true);
-  const [frequency,setFrequency]=useState<'manual' | 'monthly' | 'daily' | 'weekly'>('manual');
-  const [executionTime,setExecutionTime]=useState('13:30');
-  const batchKey=useRef<string | null>(null);
-  const [enabled, setEnabled] = useState(false);
-  const [policy,setPolicy] = useState<CostPolicy>(defaultCostPolicy);
-  const [month, setMonth] = useState<string | null>(null);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
-  const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
-  const [historyRevision, setHistoryRevision] = useState(0);
+  const config = useResource<CostConfig>(base+'/cost-config',true);
+  const [page,setPage] = useState(1);
+  const [type,setType] = useState<string>();
+  const [status,setStatus] = useState<string>();
+  const jobs = useResource<CostJob[]>(base+'/cost-jobs'+query({collection:'true',page,page_size:10,task_type:type,status}),true);
+  const [jobId,setJobId] = useState<string | null>(null);
+  const detail = useResource<CostJob>(jobId ? '/admin/api/tencent/cost-jobs/'+jobId : null,true);
+  const [open,setOpen] = useState(false);
+  const [start,setStart] = useState('');
+  const [end,setEnd] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
   const keys = useRef(new Map<string,string>());
-  const detail = useResource<CostJob>(jobId ? `/admin/api/tencent/cost-jobs/${jobId}` : null, true);
-  const period = useResource<Period>(month ? `${base}/cost-periods/${month}` : null, true);
   const { message } = App.useApp();
-  useEffect(() => {
-    if (config.data) { setEnabled(config.data.is_enabled); setFrequency(config.data.frequency); setExecutionTime(config.data.execution_time ?? '13:30'); setPolicy({...defaultCostPolicy,...config.data.run_policy}); setMonth(value => value ?? config.data!.latest_eligible_month); }
-  }, [config.data]);
-  useEffect(() => { if (!jobId && jobs.data?.length) setJobId(jobs.data[0].id); }, [jobs.data,jobId]);
-  useEffect(() => {
-    if (detail.data?.month && ['succeeded','failed'].includes(detail.data.status)) keys.current.delete(detail.data.month);
-  }, [detail.data]);
-  async function save() {
-    if (!config.data) return;
-    if (Object.keys(costPolicyErrors(policy)).length) { setFeedback({type:'error',text:'请修正执行策略中的字段错误'}); return; }
-    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(executionTime)) { setFeedback({type:'error',text:'请输入有效的执行时间，格式为时:分'}); return; }
-    setBusy(true); setFeedback(null);
+  const current=config.data;
+  const writable=Boolean(current && account.is_enabled && !busy && !config.loading);
+  const reloadJobs=jobs.reload, reloadDetail=detail.reload;
+  useEffect(()=>{
+    const timer=window.setInterval(()=>{
+      if (document.visibilityState==='visible') { reloadJobs(); if (jobId) reloadDetail(); }
+    },10000);
+    return ()=>window.clearInterval(timer);
+  },[jobId,reloadJobs,reloadDetail]);
+  useEffect(()=>{
+    if (jobs.data && typeof jobs.meta.total==='number') {
+      const lastPage=Math.max(1,Math.ceil(jobs.meta.total/10));
+      setPage(p=>Math.min(p,lastPage));
+    }
+  },[jobs.data,jobs.meta.total]);
+
+  async function save(enabled:boolean,day:number) {
+    if (!current) return;
+    setBusy(true); setError('');
     try {
-      await request(`${base}/cost-config`, { method:'PUT', body:{ revision:config.data.revision,is_enabled:enabled,frequency,execution_time:executionTime,currency:'CNY',run_policy:policy } });
-      message.success('成本配置已保存'); config.reload(); setHistoryRevision(value=>value+1);
-    } catch (error) { setFeedback({type:'error',text:error instanceof Error ? error.message : '保存失败，请重试'}); }
+      await request(base+'/cost-config',{method:'PUT',body:{revision:current.revision,is_enabled:enabled,reconcile_day:day}});
+      message.success('采集设置已保存'); config.reload(); jobs.reload();
+    } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); config.reload(); }
     finally { setBusy(false); }
   }
+
+  const count=start && end && end>=start ? dayjs(end+'-01').diff(dayjs(start+'-01'),'month')+1 : 0;
   async function submit() {
-    if (!month || !config.data?.is_enabled) return;
-    setBusy(true); setFeedback(null);
-    const key = keys.current.get(month) ?? crypto.randomUUID(); keys.current.set(month,key);
+    if (!count || !writable) return;
+    const range=start+'/'+end;
+    const key=keys.current.get(range) ?? crypto.randomUUID();
+    keys.current.set(range,key); setBusy(true); setError('');
     try {
-      const accepted = await request<CostJob>(`${base}/cost-jobs`, {method:'POST',body:{month,idempotency_key:key}});
-      setJobId(accepted.data.id); jobs.reload(); detail.reload();
-      setFeedback({type:'info',text:`任务 #${accepted.data.id} 已受理，请刷新查看执行结果。`});
-    } catch (error) { setFeedback({type:'error',text:error instanceof Error ? error.message : '受理结果未确认，请重试同一账月核实'}); }
+      const result=await request<CostJob[]>(base+'/collection-months',{method:'POST',body:{start_month:start,end_month:end,idempotency_key:key}});
+      keys.current.delete(range); setOpen(false); setPage(1); setStatus(undefined); setType(undefined); jobs.reload();
+      message.success(`已安排 ${result.data.length} 条手工采集任务`);
+    } catch (e) { setError(e instanceof Error ? e.message : '补采提交失败，可再次提交同一范围'); }
     finally { setBusy(false); }
   }
-  async function submitBatch() {
-    if (!config.data?.is_enabled || !['monthly','daily','weekly'].includes(config.data.frequency)) return;
-    batchKey.current ??= crypto.randomUUID();
-    setBusy(true);setFeedback(null);
-    try {
-      const accepted=await request<CostJob>(`${base}/cost-batches`,{method:'POST',body:{idempotency_key:batchKey.current}});
-      setJobId(accepted.data.id);jobs.reload();
-      setFeedback({type:'info',text:`费用复核批次 #${accepted.data.id} 已受理，请查看各期间结果。`});
-      batchKey.current=null;
-    } catch(error) {setFeedback({type:'error',text:error instanceof Error ? error.message : '受理未确认，请重试核实同一批次'});}
-    finally {setBusy(false);}
-  }
-  const active = detail.data?.month === month && ['pending','running','retry_wait'].includes(detail.data.status);
-  const sorting=useTencentSort<CostItem>({amount:row=>decimalValue(row.amount)},()=>setPage(1));
-  const rows = sorting.rows((period.data?.items ?? []).filter(row => !search || `${row.source_name} ${row.business_code ?? ''}`.includes(search)));
-  const columns: TableColumnsType<CostItem> = [
-    {key:'name',title:'产品名称',dataIndex:'source_name',fixed:'left',width:220,ellipsis:true},
-    {key:'code',title:'产品编码（BusinessCode）',dataIndex:'business_code',width:220,render:value => value || '-'},
-    {key:'mapping',title:'产品映射',dataIndex:'mapping_status',width:140,render:value => <Tag color={value==='mapped' ? 'success' : 'warning'}>{value==='mapped' ? '已映射' : value==='ambiguous' ? '同名歧义' : '未映射'}</Tag>},
-    {key:'amount',...sorting.column('amount'),title:'总费用（元）',dataIndex:'amount',align:'right',width:180},
+
+  const columns: TableColumnsType<CostJob> = [
+    {key:'type',title:'任务类型',fixed:'left',width:120,render:(_,job)=>types[job.task_type ?? ''] ?? '历史任务'},
+    {key:'period',title:'账单日期或月份',width:160,render:(_,job)=>job.period_key ?? job.month ?? '-'},
+    {key:'status',title:'状态',width:180,render:(_,job)=>costStatusTag(job.display_status ?? job.status)},
+    {key:'result',title:'结果',width:260,render:(_,job)=>job.reconciliation ? (
+        job.reconciliation.missing_days ? `原日账缺 ${job.reconciliation.missing_days} 天，整月 ${job.reconciliation.total} 元`
+        : `核对差额 ${job.reconciliation.difference} 元`) : job.status==='succeeded' ? '已写入费用' : costJobReason(job.error_code)},
+    {key:'time',title:'计划时间',width:180,render:(_,job)=><TencentTime value={job.scheduled_at} />},
+    {key:'detail',title:'操作',fixed:'right',width:96,render:(_,job)=><Button type="link" onClick={()=>setJobId(job.id)}>详情</Button>},
   ];
   return <Space orientation="vertical" size={24} style={{width:'100%'}}>
-    <Card title="成本配置">
-      <ResourceState {...config}>
-        <Form layout="vertical">
-          <Form.Item label="成本能力"><Switch aria-label="成本能力" checked={enabled} onChange={setEnabled} disabled={busy || !config.data} checkedChildren="开启" unCheckedChildren="关闭" /></Form.Item>
-          <Form.Item label="采集方式"><Select aria-label="采集方式" value={frequency} onChange={setFrequency} options={[{value:'manual',label:'手动采集完整月'},{value:'monthly',label:'每月 3 日自动采集并复核近期两月'},{value:'daily',label:'每日自动采集，截至昨日'},{value:'weekly',label:'每周日自动采集，截至昨日'}]} disabled={busy || !config.data} style={{maxWidth:320}} /></Form.Item>
-          {frequency !== 'manual' && <Form.Item label="执行时刻" help={`${frequency === 'monthly' ? '每月 3 日' : frequency === 'weekly' ? '固定每周日' : '每天'}，按保存的时刻执行。默认 13:30，可修改。`}><Input aria-label="执行时刻" type="time" value={executionTime} onChange={event => setExecutionTime(event.target.value)} disabled={busy} style={{maxWidth:200}} /></Form.Item>}
-          <Descriptions column={{xs:1,md:2}} items={[
-            {key:'next',label:'下次计划执行',children:config.data?.next_execution_at ? formatTencentTime(config.data.next_execution_at) : '未启用自动计划'},
-            {key:'cutoff',label:frequency==='daily' || frequency==='weekly' ? '费用截止日期' : '费用截止账月',children:(frequency==='daily' || frequency==='weekly' ? config.data?.latest_eligible_date : config.data?.latest_eligible_month) ?? '-'},
-            {key:'success',label:frequency==='daily' || frequency==='weekly' ? '最近成功期间' : '最近成功账月',children:(frequency==='daily' || frequency==='weekly' ? config.data?.last_success_period : config.data?.last_success_month) ?? '尚无成功结果'},
-            {key:'successTime',label:'最近成功时间',children:config.data?.last_success_at ? formatTencentTime(config.data.last_success_at) : '-'},
-          ]} />
-          {(frequency==='daily' || frequency==='weekly') && <Alert type="info" showIcon title="按日补缺并复核当月截至昨日及上月；已有完整月按整月复核。" description="空日与全零日尚缺独立就绪证据，保留原费用并显示未确认缺口。" />}
-          <p style={{color:'var(--app-muted)'}}>费用账单 · 总费用 · 产品维度 · 人民币（CNY）</p>
-          <TencentCostPolicyFields policy={policy} onChange={setPolicy} disabled={busy || !config.data} />
-          <Button onClick={() => void save()} disabled={busy || !config.data} loading={busy}>保存配置</Button>
-        </Form>
-      </ResourceState>
-    </Card>
-    <TencentCostHistoryPanel accountId={account.id} enabled={!!config.data?.is_enabled && enabled === config.data.is_enabled} refreshRevision={historyRevision} onAccepted={id=>{setJobId(id);jobs.reload();detail.reload();}} />
-    <Card title="完整账月采集">
-      <Space wrap>
-        <DatePicker aria-label="完整账月" picker="month" format="YYYY-MM" value={month ? dayjs(`${month}-01`) : null} maxDate={config.data ? dayjs(`${config.data.latest_eligible_month}-01`).endOf('month') : undefined} minDate={dayjs('1970-01-01')} allowClear={false} onChange={value => {setMonth(value?.format('YYYY-MM') ?? null);setSearch('');setPage(1);setFeedback(null);}} />
-        <Button aria-label="采集所选账月" type="primary" loading={busy} disabled={busy || !config.data?.is_enabled || !month || Boolean(active) || enabled !== config.data.is_enabled} onClick={() => void submit()}>采集所选账月</Button>
-        {config.data && ['monthly','daily','weekly'].includes(config.data.frequency) && <Button aria-label={config.data.frequency==='monthly' ? '立即执行月度复核' : '立即执行日周复核'} loading={busy} disabled={busy || config.loading || !config.data.is_enabled || enabled !== config.data.is_enabled} onClick={() => void submitBatch()}>{config.data.frequency==='monthly' ? '立即执行月度复核' : '立即执行日周复核'}</Button>}
-        <Button aria-label="刷新结果" icon={<ReloadOutlined />} onClick={() => {config.reload();jobs.reload();detail.reload();period.reload();setHistoryRevision(value=>value+1);}}>刷新结果</Button>
+    {error && !open && <Alert type="error" showIcon title={error} />}
+    <Card title="自动采集设置"><ResourceState {...config}>{current && <>
+      <Space wrap size={24}>
+        <Space><span>自动采集</span><Switch aria-label="自动采集" checked={current.is_enabled} disabled={!writable}
+          onChange={value=>void save(value,current.reconcile_day)} /></Space>
+        <Space><span>每月对账日</span><Select aria-label="每月对账日" value={current.reconcile_day} disabled={!writable}
+          options={Array.from({length:29},(_,i)=>({value:i+3,label:(i+3)+' 日'}))}
+          onChange={value=>void save(current.is_enabled,value)} /></Space>
       </Space>
-      <p style={{color:'var(--app-muted)'}}>每月 3 日开放上月。每月 1–2 日最多选择上上月；受理后由后台执行。</p>
-      {feedback && <Alert type={feedback.type} showIcon title={feedback.text} style={{marginBottom:16}} />}
-      <ResourceState {...jobs}>
-        <Form layout="vertical"><Form.Item label="查看任务"><Select aria-label="查看任务" placeholder="暂无采集任务" value={jobId} options={(jobs.data ?? []).map(job => ({value:job.id,label:`${job.kind==='batch' ? '费用父批次' : job.period_key ?? job.month} · #${job.id} · ${statuses[job.status] ?? '未知状态'}`}))} onChange={setJobId} style={{width:'100%',maxWidth:480}} /></Form.Item></Form>
-      </ResourceState>
-      {jobId && <ResourceState {...detail}>{detail.data && <TencentCostJobDetail job={detail.data}
-        canRerun={!!config.data?.is_enabled && account.is_enabled && !busy}
-        onRerun={id => { setJobId(id); jobs.reload(); }} />}</ResourceState>}
-    </Card>
-    <TencentCostTableCard<CostItem> title="所选账月费用" showTable={!period.loading && !period.error && !!period.data} rowKey="id" columns={columns} dataSource={rows} onChange={sorting.onChange} scroll={{x:760}} pagination={{current:Math.min(page,Math.max(1,Math.ceil(rows.length/20))),pageSize:20,showSizeChanger:false,onChange:setPage}}>
-      {period.error?.code === 'TENCENT_PERIOD_NOT_FOUND' ? <Alert type="info" showIcon title="该账月尚无完整费用结果" /> : <ResourceState {...period}>
-        {period.data && <>
-          {period.data.granularity==='day' && <Alert type="info" showIcon title={`原始日费用累计；累计至 ${period.data.covered_through ?? '-'}，缺 ${period.data.missing_dates?.length ?? 0} 日`} style={{marginBottom:16}} />}
-          <Descriptions column={{xs:1,md:2}} items={[
-            {key:'month',label:'账月',children:period.data.month}, {key:'total',label:'总费用',children:`${period.data.total} ${period.data.currency}`},
-            {key:'coverage',label:'覆盖',children:<Tag color={period.data.coverage.status==='complete' ? 'success':'warning'}>{period.data.coverage.status==='complete' ? '完整月已覆盖':'累计未完整'}</Tag>}, {key:'latest',label:'最近成功任务',children:`#${period.data.latest_job_id}`},
-            {key:'basis',label:'费用口径',children:'费用账单 / 总费用 / 产品'},
-          ]} />
-          <div style={{display:'flex',justifyContent:'flex-end',marginBottom:16,minWidth:0}}><Input.Search aria-label="搜索费用产品" placeholder="搜索产品名称或编码" value={search} allowClear onChange={event => {setSearch(event.target.value);setPage(1);}} style={{width:260,maxWidth:'100%',minWidth:0,flex:'0 1 260px'}} /></div>
-
-        </>}
-      </ResourceState>}
+      <p className="secondary-text">每天北京时间 00:00 采集昨日费用。对账日 01:00 安排核对上月账单，等当天的每日采集成功或用完重试次数后再执行。</p>
+      <p className="secondary-text">腾讯云成本分析在每月 2 日中午 12:00 后可查到上月完整费用，因此最早可选 3 日对账，默认也是 3 日。</p>
+      <p className="secondary-text">如果当月没有所选日期，就在当月最后一天对账。例如选 31 日，2 月按 28 日（闰年 29 日），3 月按 31 日，4 月按 30 日。</p>
+    </>}</ResourceState></Card>
+    <TencentCostTableCard<CostJob> atPageEnd title="采集任务" rowKey="id" columns={columns}
+      loading={jobs.loading} dataSource={jobs.data ?? []} scroll={{x:1000}}
+      pagination={{current:page,pageSize:10,total:Number(jobs.meta.total ?? 0),showSizeChanger:false,onChange:setPage}}>
+      <Space wrap style={{marginBottom:16}}>
+        <Select allowClear aria-label="任务类型" placeholder="任务类型" style={{width:140}} options={options(types)}
+          value={type} onChange={v=>{setType(v);setPage(1);}} />
+        <Select allowClear aria-label="任务状态" placeholder="任务状态" style={{width:180}}
+          options={options(Object.fromEntries(['pending','waiting_daily','waiting_previous','running','retry_wait','succeeded','failed','stopped'].map(k=>[k,costStatuses[k]])))}
+          value={status} onChange={v=>{setStatus(v);setPage(1);}} />
+        <Button type="primary" disabled={!writable} onClick={()=>{
+          setStart(current!.latest_eligible_month);setEnd(current!.latest_eligible_month);setOpen(true);setError('');
+        }}>补采历史账单</Button>
+        <Button icon={<ReloadOutlined />} aria-label="刷新采集任务" onClick={jobs.reload} />
+      </Space>
+      {jobs.error && <Alert type="error" showIcon title={jobs.error.message} />}
     </TencentCostTableCard>
+    <Modal centered title="补采历史账单" open={open} onCancel={()=>!busy && setOpen(false)}
+      okText="开始补采" cancelText="取消" confirmLoading={busy} okButtonProps={{disabled:!count || !writable}} onOk={()=>void submit()}>
+      <Form layout="vertical"><Space wrap align="start">
+        {[{label:'起始月份',value:start,change:setStart},{label:'结束月份',value:end,change:setEnd}].map(field=>
+          <Form.Item label={field.label} key={field.label}><DatePicker picker="month" aria-label={field.label} allowClear={false}
+            value={field.value ? dayjs(field.value+'-01') : null} minDate={dayjs('1970-01-01')}
+            maxDate={current ? dayjs(current.latest_eligible_month+'-01').endOf('month') : undefined}
+            onChange={value=>value && field.change(value.format('YYYY-MM'))} /></Form.Item>)}
+      </Space></Form>
+      <p>{count ? `将创建 ${count} 条手工采集任务` : '结束月份须等于或晚于起始月份'}</p>
+      {error && <Alert type="error" showIcon title={error} />}
+    </Modal>
+    <Modal centered title="采集任务详情" open={Boolean(jobId)} width={760} footer={null} onCancel={()=>setJobId(null)}>
+      <ResourceState {...detail}>{detail.data && <TencentCostJobDetail key={jobId} job={detail.data} canRerun={account.is_enabled}
+        onRerun={id=>{setJobId(id);jobs.reload();}} />}</ResourceState>
+    </Modal>
   </Space>;
 }
 
@@ -146,7 +135,7 @@ export function TencentCostPage() {
   const accounts = useResource<TencentAccount[]>('/admin/api/tencent/accounts');
   const [selected, setSelected] = useState<string | null>(null);
   const account = accounts.data?.find(item => item.id === selected) ?? accounts.data?.[0];
-  return <PageHeader area="腾讯云管理" title="成本看板" description="按独立账号采集日/月费用，切换自动频率并查看完整产品、精确费用及实际执行结果。">
+  return <PageHeader area="腾讯云管理" title="数据采集">
     <Space orientation="vertical" size={24} style={{width:'100%'}}>
       <Card><ResourceState {...accounts} empty={accounts.data?.length === 0}>
         <Form layout="vertical"><Form.Item label="腾讯云账号" style={{marginBottom:0}}><Select aria-label="腾讯云账号" value={account?.id} options={(accounts.data ?? []).map(item => ({value:item.id,label:`${item.alias}（${item.uin}）${item.is_enabled ? '' : ' · 已停用'}`}))} onChange={setSelected} style={{width:'100%',maxWidth:480}} /></Form.Item></Form>

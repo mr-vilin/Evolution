@@ -7,6 +7,9 @@ import signal
 import threading
 import uuid
 import random
+from calendar import monthrange
+from decimal import Decimal, localcontext
+from sqlalchemy.orm import aliased
 from sqlalchemy import delete, select, func, or_, case
 from app.persistence.models import (TencentAccount, AdminAllowlist, DatasetState, TencentSyncConfig, TencentSyncJob,
     TencentSyncAttempt, TencentCostPeriod, TencentCostItem, ChangeLog)
@@ -17,6 +20,7 @@ from .gateway import TencentGateway, sdk_transport
 from .cost_collector import collect_period, require_month_zero_window, CONTRACT, PERIOD_CONTRACT
 from .cost_router import utcnow
 from .cost_policy import effective_policy
+from .collection import AUTOMATIC, STOP_REASON
 from .cost_scheduler import refresh_batch, TencentCostScheduler
 from .worker_logging import configure_logging, log_exception, safe_exception
 
@@ -40,7 +44,7 @@ class TencentCostWorker:
         self.sessions, self.settings, self.transport = sessions, settings, transport
         self.now, self.owner = now, owner or str(uuid.uuid4())
 
-    def _config_gate(self, db, snapshot, *, skip_locked=False):
+    def _config_gate(self, db, snapshot, *, skip_locked=False, finishing=False):
         require_account(db, snapshot['account_id'], epoch=snapshot['dataset_epoch'], revision=snapshot['credential_revision'], lock=True)
         # 异步执行使用可信open_id与当前管理员资格，不冻结HTTP会话有效期。
         if snapshot.get('execution_identity') in {'system-monthly','system-daily','system-weekly'}:
@@ -51,7 +55,12 @@ class TencentCostWorker:
                 raise TencentError('TENCENT_ACTOR_REVOKED', '发起管理员已被撤权')
         config = db.scalar(select(TencentSyncConfig).where(TencentSyncConfig.id==snapshot['config_id']).with_for_update(skip_locked=skip_locked).execution_options(populate_existing=True))
         if config is None and skip_locked: return None
-        if config is None or not config.is_enabled or config.control_revision!=snapshot.get('control_revision',snapshot['config_revision']):
+        managed = config and config.frequency == 'collection'
+        automatic = snapshot.get('execution_identity','').startswith('system-')
+        if managed and automatic and snapshot.get('request_namespace')!='collection-v1':
+            raise TencentError('TENCENT_COLLECTION_REPLACED', '已切换到新的自动采集计划')
+        check_switch = not managed or (automatic and not finishing)
+        if config is None or (check_switch and (not config.is_enabled or config.control_revision!=snapshot.get('control_revision',snapshot['config_revision']))):
             raise TencentError('TENCENT_COST_CONFIG_CHANGED', '费用配置已关闭或变更')
         if snapshot['handler'] not in {CONTRACT,PERIOD_CONTRACT} or config.currency!=snapshot['currency']:
             raise TencentError('TENCENT_COST_CONTRACT_CHANGED', '费用执行契约已变化')
@@ -62,16 +71,20 @@ class TencentCostWorker:
     def claim(self, now=None):
         now = now or self.now()
         with self.sessions() as db:
+            previous = aliased(TencentSyncJob)
             state=db.get(DatasetState,1)
             if state is None or state.initialization_status!='complete':return None
         self.recover(now)
         with self.sessions() as db:
             # 每配置一个候选；四次近期后给历史一次份额，active retry 始终保持资格。
             rank=func.row_number().over(partition_by=TencentSyncJob.config_id,order_by=(
-                case((TencentSyncConfig.generation % 5 == 4,-TencentSyncJob.priority),else_=TencentSyncJob.priority),
+                case((TencentSyncConfig.frequency=='collection',TencentSyncJob.priority),
+                     (TencentSyncConfig.generation % 5 == 4,-TencentSyncJob.priority),else_=TencentSyncJob.priority),
                 TencentSyncJob.id)).label('position')
             ranked=select(TencentSyncJob.id.label('id'),TencentSyncJob.config_id.label('config_id'),rank).join(
-                TencentSyncConfig,TencentSyncConfig.id==TencentSyncJob.config_id).where(
+                TencentSyncConfig,TencentSyncConfig.id==TencentSyncJob.config_id).outerjoin(
+                previous,previous.id==TencentSyncJob.predecessor_id).where(
+                or_(TencentSyncJob.predecessor_id.is_(None),previous.status.in_(['succeeded','failed'])),
                 TencentSyncJob.kind=='period',TencentSyncJob.status.in_(['pending','retry_wait']),
                 TencentSyncConfig.owner.is_(None),
                 or_(TencentSyncConfig.active_job_id.is_(None),TencentSyncConfig.active_job_id==TencentSyncJob.id),
@@ -91,6 +104,10 @@ class TencentCostWorker:
                     if config is None or config.owner is not None or config.active_job_id not in {None,job_id}: continue
                     job = db.scalar(select(TencentSyncJob).where(TencentSyncJob.id==job_id).with_for_update().execution_options(populate_existing=True))
                     if job.status not in {'pending','retry_wait'}: continue
+                    if job.predecessor_id:
+                        prior = db.scalar(select(TencentSyncJob.status).where(TencentSyncJob.id==job.predecessor_id).with_for_update(read=True))
+                        if prior not in ('succeeded','failed'):
+                            continue
                     if job.next_attempt_at and job.next_attempt_at>now:continue
                     if job.started_at is None and job.queue_deadline_at and job.queue_deadline_at<=now:
                         job.status,job.error_code,job.finished_at='failed','TENCENT_COST_QUEUE_DEADLINE',now
@@ -105,7 +122,7 @@ class TencentCostWorker:
                     config.generation += 1
                     config.owner, config.active_job_id = self.owner, job.id
                     config.lease_expires_at = now+timedelta(seconds=effective_policy(snapshot['policy'])['lease_seconds'])
-                    if job.started_at is None:
+                    if job.started_at is None and job.task_type!='daily':
                         job.deadline_at=now+timedelta(seconds=effective_policy(snapshot['policy'])['run_deadline_seconds'])
                     job.status, job.started_at = 'running', job.started_at or now
                     job.next_attempt_at=None
@@ -126,8 +143,9 @@ class TencentCostWorker:
                 with self.sessions.begin() as db:
                     config = db.scalar(select(TencentSyncConfig).where(TencentSyncConfig.id==snapshot['config_id']).with_for_update())
                     job = db.scalar(select(TencentSyncJob).where(TencentSyncJob.id==job_id).with_for_update())
-                    if job and job.status in {'pending','retry_wait'}:
-                        job.status, job.error_code, job.finished_at = 'failed', exc.code, now
+                    if job and job.status in {'pending','retry_wait'} and job.snapshot.get('control_revision')==snapshot.get('control_revision'):
+                        job.status = 'stopped' if exc.code in (STOP_REASON,'TENCENT_COLLECTION_REPLACED') else 'failed'
+                        job.error_code, job.finished_at = exc.code, now
                         if config and config.active_job_id==job.id:
                             config.active_job_id,config.owner,config.lease_expires_at=None,None,None
                         refresh_batch(db,job.parent_job_id,now)
@@ -189,11 +207,15 @@ class TencentCostWorker:
                     attempt.finished_at=None
                     attempt.failure_evidence={'reason_code':attempt.error_code,'observed_at':now.isoformat()+'Z','isolation_generation':config.generation}
                 policy=effective_policy(job.snapshot['policy'])
-                retry=not code and attempt is not None and attempt.attempt_no<policy['max_attempts'] and (not job.deadline_at or now<job.deadline_at)
+                retry=not code and attempt is not None and attempt.attempt_no-job.snapshot.get('attempt_offset',0)<policy['max_attempts'] and (not job.deadline_at or now<job.deadline_at)
                 job.error_code=code or 'TENCENT_COST_EXECUTOR_LOST'
                 job.status='retry_wait' if retry else 'failed'
                 job.next_attempt_at=now.replace(microsecond=0) if retry else None
                 job.finished_at=None if retry else now
+                if code=='TENCENT_COST_CONFIG_CHANGED' and config.frequency=='collection' and job.task_type in AUTOMATIC:
+                    self._stop_or_resume(config, job, attempt, now)
+                elif code=='TENCENT_COLLECTION_REPLACED':
+                    job.status='stopped'
                 if not retry:config.active_job_id=None
                 db.add(ChangeLog(object_type='tencent_job',object_id=str(job.id),source='tencent_worker',actor='system:tencent-recovery',
                     before_data={'status':'running'},after_data={'status':job.status,'error_code':job.error_code,'generation':config.generation},committed_at=now))
@@ -215,19 +237,21 @@ class TencentCostWorker:
     def heartbeat(self, claim):
         """仅当前合法 owner/代次可续租，单次与轮次截止不会被心跳延长。"""
         with self.sessions.begin() as db:
-            config=self._config_gate(db,claim.snapshot)
+            config=self._config_gate(db,claim.snapshot,finishing=True)
             job=db.scalar(select(TencentSyncJob).where(TencentSyncJob.id==claim.job_id).with_for_update())
             attempt=db.scalar(select(TencentSyncAttempt).where(TencentSyncAttempt.id==claim.attempt_id).with_for_update())
             now=self.now()
             self._owned(config,job,attempt,claim,now)
             policy=effective_policy(claim.snapshot['policy'])
-            deadline=min(job.deadline_at,attempt.started_at+timedelta(seconds=policy['deadline_seconds']))
+            deadline=attempt.started_at+timedelta(seconds=policy['deadline_seconds'])
+            if job.deadline_at:
+                deadline=min(deadline,job.deadline_at)
             if now>=deadline:raise TencentError('TENCENT_COST_DEADLINE','本次执行预算已耗尽')
             config.lease_expires_at=min(now+timedelta(seconds=policy['lease_seconds']),deadline)
 
     def _publish(self, claim, candidate):
         with self.sessions.begin() as db:
-            config = self._config_gate(db, claim.snapshot)
+            config = self._config_gate(db, claim.snapshot, finishing=True)
             job = db.scalar(select(TencentSyncJob).where(TencentSyncJob.id==claim.job_id).with_for_update())
             attempt = db.scalar(select(TencentSyncAttempt).where(TencentSyncAttempt.id==claim.attempt_id).with_for_update())
             now = self.now()
@@ -241,7 +265,22 @@ class TencentCostWorker:
                 TencentCostPeriod.month==job.month,TencentCostPeriod.currency==claim.snapshot['currency']).with_for_update()))
             if granularity=='day' and any(p.granularity=='month' for p in overlaps):
                 raise TencentError('TENCENT_COST_PERIOD_OVERLAP','该月已有完整月；原冻结日任务不扩大范围，请新建批次复核整月')
+            reconciliation = None
             if granularity=='month':
+                previous_month = next((p for p in overlaps if p.granularity=='month'), None)
+                if job.task_type=='monthly' or claim.snapshot.get('retries_reconciliation'):
+                    expected = monthrange(int(job.month[:4]), int(job.month[5:]))[1]
+                    missing = 0 if previous_month else expected-len(overlaps)
+                    with localcontext() as ctx:
+                        ctx.prec=64
+                        before = sum((p.total for p in overlaps),Decimal(0))
+                        reconciliation = {'previous_total':format(before,'.8f') if overlaps else None,
+                            'covered_dates':[p.period_key for p in overlaps if p.granularity=='day'],
+                            'missing_days':missing,'total':format(candidate['total'],'.8f'),
+                            'difference':format(candidate['total']-before,'.8f') if not missing else None}
+                    candidate['coverage']['reconciled']=True
+                elif previous_month and previous_month.coverage.get('reconciled'):
+                    candidate['coverage']['reconciled']=True
                 days=[p.id for p in overlaps if p.granularity=='day']
                 if days:
                     db.execute(delete(TencentCostItem).where(TencentCostItem.period_id.in_(days)))
@@ -262,10 +301,13 @@ class TencentCostWorker:
                 'attempt_id':str(attempt.id), 'month':job.month, 'granularity':granularity, 'period_key':key, 'row_count':len(candidate['rows']),
                 'total':format(candidate['total'],'.8f'), 'currency':period.currency, 'request_ids':candidate['request_ids'],
                 'coverage':candidate['coverage'], 'committed_at':now.isoformat()+'Z'}
+            if reconciliation:
+                receipt['reconciliation']=reconciliation
             # 处理器真实返回就是同事务提交回执；不在事务后补写成功历史。
             attempt.execution_output, attempt.status, attempt.finished_at = receipt, 'succeeded', now
             attempt.return_state='VALUE'
             job.status, job.finished_at, job.commit_receipt = 'succeeded', now, receipt
+            job.error_code = None
             if granularity=='month':config.last_success_month = max(config.last_success_month or job.month,job.month)
             config.owner, config.active_job_id, config.lease_expires_at = None, None, None
             db.add(ChangeLog(object_type='tencent_cost_period', object_id=str(period.id), source='tencent_worker', actor=claim.snapshot['actor_id'] if claim.snapshot.get('execution_identity','').startswith('system-') else 'admin:'+claim.snapshot['actor_id'],
@@ -286,11 +328,16 @@ class TencentCostWorker:
             attempt.return_state='NOT_RETURNED'
             attempt.failure_evidence=evidence or {'reason_code':code}
             policy=effective_policy(claim.snapshot['policy'])
-            delay=min(policy['retry_max_seconds'],policy['retry_base_seconds']*2**(attempt.attempt_no-1))+random.uniform(0,policy['retry_jitter_seconds'])
-            retry=(code in {'TENCENT_TIMEOUT','TENCENT_RATE_LIMITED','TENCENT_COST_NOT_READY','TENCENT_COST_ZERO_UNCONFIRMED','TENCENT_UNAVAILABLE'}
-                and attempt.attempt_no<policy['max_attempts']
+            round_attempt = attempt.attempt_no - claim.snapshot.get('attempt_offset',0)
+            delay=min(policy['retry_max_seconds'],policy['retry_base_seconds']*2**max(0,round_attempt-1))+random.uniform(0,policy['retry_jitter_seconds'])
+            retry=((job.task_type=='daily' or code in {'TENCENT_TIMEOUT','TENCENT_RATE_LIMITED','TENCENT_COST_NOT_READY','TENCENT_COST_ZERO_UNCONFIRMED','TENCENT_UNAVAILABLE'})
+                and round_attempt<policy['max_attempts']
                 and (not job.deadline_at or now+timedelta(seconds=delay)<job.deadline_at))
             job.status, job.error_code, job.finished_at = ('retry_wait',code,None) if retry else ('failed',code,now)
+            if config.frequency=='collection' and job.task_type in AUTOMATIC and (
+                not config.is_enabled or config.control_revision != claim.snapshot['control_revision']):
+                retry = False
+                self._stop_or_resume(config, job, attempt, now)
             job.next_attempt_at=now+timedelta(seconds=delay) if retry else None
             config.owner, config.lease_expires_at = None, None
             if not retry:config.active_job_id=None
@@ -299,6 +346,13 @@ class TencentCostWorker:
 
             refresh_batch(db,job.parent_job_id,now)
             return job.status
+
+    def _stop_or_resume(self, config, job, attempt, now):
+        job.status,job.error_code,job.finished_at='stopped',STOP_REASON,now
+        if config.is_enabled and job.snapshot.get('resume_control_revision')==config.control_revision:
+            job.snapshot={**job.snapshot,'control_revision':config.control_revision,
+                          'attempt_offset':attempt.attempt_no if attempt else 0}
+            job.status,job.error_code,job.started_at,job.finished_at,job.deadline_at='pending',None,None,None,None
 
     def committed_receipt(self, claim):
         """只核实原任务原尝试；原始回执同事务存档，缺口仅修归档。"""
@@ -321,7 +375,7 @@ class TencentCostWorker:
         if receipt is not None:return receipt
         try:
             with self.sessions.begin() as db:
-                config = self._config_gate(db, claim.snapshot)
+                config = self._config_gate(db, claim.snapshot, finishing=True)
                 job = db.scalar(select(TencentSyncJob).where(TencentSyncJob.id==claim.job_id).with_for_update())
                 attempt = db.scalar(select(TencentSyncAttempt).where(TencentSyncAttempt.id==claim.attempt_id).with_for_update())
                 self._owned(config,job,attempt,claim,self.now())

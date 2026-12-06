@@ -501,6 +501,8 @@ class TencentApiCall(Base):
 
 class TencentSyncConfig(Base):
     __tablename__ = 'tencent_sync_config'
+    reconcile_day: Mapped[int] = mapped_column(Integer, default=3, server_default='3', comment='上月费用核对日，3至31，短月取月末')
+    next_collection_at: Mapped[datetime | None] = mapped_column(DateTime, comment='尚未处理的下一自动计划时刻，UTC')
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment='腾讯云业务配置标识')
     account_id: Mapped[int] = mapped_column(Integer, comment='所属腾讯云账号标识')
     business: Mapped[str] = mapped_column(String(32), default='cost', comment='业务类型，cost表示成本')
@@ -526,6 +528,8 @@ class TencentSyncConfig(Base):
 
 class TencentSyncJob(Base):
     __tablename__ = 'tencent_sync_job'
+    task_type: Mapped[str | None] = mapped_column(String(12), comment='采集类型：daily每日、monthly每月核对、manual手工')
+    predecessor_id: Mapped[int | None] = mapped_column(Integer, comment='开始前必须结束的每日采集或前一手工账月任务')
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment='一次逻辑成本任务标识')
     config_id: Mapped[int] = mapped_column(Integer, comment='所属业务配置标识')
     account_id: Mapped[int] = mapped_column(Integer, comment='所属腾讯云账号标识')

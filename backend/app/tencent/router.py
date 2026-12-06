@@ -116,6 +116,9 @@ def create_account(body: AccountCreate, request: Request, response: Response,
             db.add(row)
             db.flush()
             db.refresh(row)
+            db.add(TencentSyncConfig(account_id=row.id, business='cost', is_enabled=True,
+                                     frequency='collection', execution_time='00:00', revision=0,
+                                     next_collection_at=now))
             db.add(ChangeLog(object_type='tencent_account', object_id=str(row.id), source='admin', actor=f'admin:{identity.open_id}',
                 before_data=None, after_data={'uin':row.uin,'alias':row.alias,'verification_status':'verified'}, committed_at=now))
             value = account_data(row)

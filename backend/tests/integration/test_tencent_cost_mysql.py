@@ -22,7 +22,7 @@ def test_admin_submits_complete_month_then_worker_publishes_all_products(cost_ht
     path = f"/admin/api/tencent/accounts/{account['id']}/cost-config"
     config = client.get(path)
     assert config.status_code == 200
-    assert config.json()['data']['is_enabled'] is False
+    assert config.json()['data']['is_enabled'] is True
     enabled = client.put(path, json={'revision': 0, 'is_enabled': True, 'frequency': 'manual', 'currency': 'CNY'})
     assert enabled.status_code == 200, enabled.text
     accepted = client.post(f"/admin/api/tencent/accounts/{account['id']}/cost-jobs", json={'month': '2026-10', 'idempotency_key': 'happy-month'})

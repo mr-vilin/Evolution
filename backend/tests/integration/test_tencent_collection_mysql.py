@@ -1,0 +1,132 @@
+"""数据采集改版，通过真实 HTTP、MySQL 和 worker 验证。"""
+from datetime import datetime, timedelta
+
+from app.config import get_settings
+from app.main import app
+from app.tencent import cost_router
+from app.tencent.cost_scheduler import TencentCostScheduler
+from app.tencent.cost_worker import TencentCostWorker
+from test_tencent_accounts_mysql import tencent_http
+from test_tencent_cost_mysql import cost_http
+from test_tencent_daily_mysql import daily_transport
+
+
+def test_monthly_waits_for_all_daily_attempts(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = [datetime(2026, 12, 2, 17)]
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now[0])
+    settings = app.dependency_overrides[get_settings]()
+    # 在固定业务时钟重新开启，验收补排当日任务与上月核对。
+    path=base+'/cost-config'
+    initial=client.get(path).json()['data']
+    off=client.put(path,json={'revision':initial['revision'],'is_enabled':False}).json()['data']
+    assert client.put(path,json={'revision':off['revision'],'is_enabled':True}).status_code==200
+    config = client.get(base + '/cost-config').json()['data']
+    assert config['is_enabled'] and config['reconcile_day'] == 3
+    scheduler = TencentCostScheduler(sessions, settings, now=lambda: now[0])
+    scheduler.tick()
+    scheduler.tick()
+    jobs = client.get(base + '/cost-jobs?collection=true').json()['data']
+    daily, monthly = sorted(jobs, key=lambda j: j['task_type'])
+    assert daily['period_key'] == '2026-12-02'
+    assert monthly['period_key'] == '2026-11'
+    assert monthly['display_status'] == 'waiting_daily'
+
+    def transport(credential, action, params):
+        if params.get('PeriodType') == 'day':
+            return b'{"Response":{"Error":{"Code":"InternalError"},"RequestId":"day"}}'
+        return daily_transport(credential, action, params)
+
+    worker = TencentCostWorker(sessions, settings, transport, now=lambda: now[0])
+    for attempt in range(3):
+        assert worker.run_once()
+        detail = client.get('/admin/api/tencent/cost-jobs/' + daily['id']).json()['data']
+        assert len(detail['attempts']) == attempt + 1
+        if attempt < 2:
+            assert detail['status'] == 'retry_wait'
+            assert not worker.run_once()
+            now[0] += timedelta(minutes=2)
+    assert detail['status'] == 'failed'
+    assert worker.run_once()
+    view = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11').json()['data']
+    assert view['months'][0]['reconciliation_status'] == 'reconciled'
+
+
+def test_manual_month_range_when_auto_off_is_idempotent_and_serial(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = datetime(2026, 12, 8, 4)
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now)
+    config = client.get(base+'/cost-config').json()['data']
+    assert client.put(base+'/cost-config', json={'revision':config['revision'],'is_enabled':False}).status_code==200
+    body={'start_month':'2026-09','end_month':'2026-11','idempotency_key':'history'}
+    first=client.post(base+'/collection-months',json=body)
+    assert first.status_code==202,first.text
+    jobs=first.json()['data']
+    assert [job['month'] for job in jobs]==['2026-09','2026-10','2026-11']
+    assert client.post(base+'/collection-months',json=body).json()==first.json()
+    assert client.post(base+'/collection-months',json={**body,'start_month':'2026-10'}).status_code==409
+    page=client.get(base+'/cost-jobs?collection=true&status=waiting_previous&page_size=1').json()
+    assert page['meta']['total']==2 and page['data'][0]['month']=='2026-11'
+    worker=TencentCostWorker(sessions,app.dependency_overrides[get_settings](),daily_transport,now=lambda:now)
+    for job in jobs:
+        claim=worker.claim()
+        assert str(claim.job_id)==job['id']
+        assert worker.execute(claim)
+    assert not worker.run_once()
+    view=client.get(base+'/cost-dashboard?start_month=2026-09&end_month=2026-11').json()['data']
+    assert view['known_total']=='36.00000000'
+    assert all(month['reconciliation_status']=='collected' for month in view['months'])
+
+
+def test_changing_reconciliation_date_during_outage_uses_new_date(cost_http,monkeypatch):
+    client,sessions,account=cost_http
+    base=f"/admin/api/tencent/accounts/{account['id']}"
+    now=[datetime(2026,12,1,17)]
+    monkeypatch.setattr(cost_router,'utcnow',lambda:now[0])
+    path=base+'/cost-config'
+    off=client.put(path,json={'revision':0,'is_enabled':False}).json()['data']
+    on=client.put(path,json={'revision':off['revision'],'is_enabled':True}).json()['data']
+    assert client.put(path,json={'revision':on['revision'],'is_enabled':True,'reconcile_day':2}).status_code==422
+    now[0]=datetime(2026,12,8,4)
+    updated=client.put(path,json={'revision':on['revision'],'is_enabled':True,'reconcile_day':10})
+    assert updated.status_code==200,updated.text
+    assert not client.get(base+'/cost-jobs?task_type=monthly').json()['data']
+    assert len(client.get(base+'/cost-jobs?task_type=daily').json()['data'])==7
+    now[0]=datetime(2026,12,9,17)
+    scheduler=TencentCostScheduler(sessions,app.dependency_overrides[get_settings](),now=lambda:now[0])
+    scheduler.tick(); scheduler.tick()
+    monthly,=client.get(base+'/cost-jobs?task_type=monthly').json()['data']
+    assert monthly['scheduled_at']=='2026-12-09T17:00:00Z'
+    assert monthly['display_status']=='waiting_daily'
+
+
+def test_daily_running_during_disable_and_enable_can_finish_and_release_monthly(cost_http,monkeypatch):
+    client,sessions,account=cost_http
+    base=f"/admin/api/tencent/accounts/{account['id']}"
+    now=datetime(2026,12,3,5)
+    monkeypatch.setattr(cost_router,'utcnow',lambda:now)
+    path=base+'/cost-config'
+    off=client.put(path,json={'revision':0,'is_enabled':False}).json()['data']
+    on=client.put(path,json={'revision':off['revision'],'is_enabled':True}).json()['data']
+    failed=[False]
+
+    def transport(credential,action,params):
+        if params.get('PeriodType')=='day' and not failed[0]:
+            failed[0]=True
+            return b'{"Response":{"Error":{"Code":"InternalError"},"RequestId":"disabled-attempt"}}'
+        return daily_transport(credential,action,params)
+
+    worker=TencentCostWorker(sessions,app.dependency_overrides[get_settings](),transport,now=lambda:now)
+    claim=worker.claim()
+    off=client.put(path,json={'revision':on['revision'],'is_enabled':False}).json()['data']
+    assert client.get(base+'/cost-jobs?task_type=monthly').json()['data'][0]['status']=='stopped'
+    assert client.put(path,json={'revision':off['revision'],'is_enabled':True}).status_code==200
+    assert worker.execute(claim) is None
+    assert worker.run_once()
+    daily,=client.get(base+'/cost-jobs?task_type=daily').json()['data']
+    assert daily['status']=='succeeded'
+    assert worker.run_once()
+    monthly,=client.get(base+'/cost-jobs?task_type=monthly').json()['data']
+    assert monthly['status']=='succeeded'

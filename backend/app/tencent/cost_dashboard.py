@@ -90,7 +90,8 @@ def read_dashboard(db, account_id, params, *, now=None):
     latest_display={row.month:row for row in jobs}
     # 资格栅栏只隔离新执行，任务/尝试失败仍展示，不降级已提交费用；源采集失败维持原语义。
     gate_codes={'DATASET_CHANGED','INITIALIZATION_INCOMPLETE','TENCENT_CREDENTIAL_CHANGED',
-        'TENCENT_ACCOUNT_UNAVAILABLE','TENCENT_ACTOR_REVOKED','TENCENT_COST_CONFIG_CHANGED','TENCENT_COST_CONTRACT_CHANGED'}
+        'TENCENT_ACCOUNT_UNAVAILABLE','TENCENT_ACTOR_REVOKED','TENCENT_COST_CONFIG_CHANGED','TENCENT_COST_CONTRACT_CHANGED',
+        'TENCENT_COLLECTION_DISABLED','TENCENT_COLLECTION_REPLACED'}
     collection_jobs=[row for row in jobs if row.error_code not in gate_codes]
     latest_by_key={row.snapshot.get('period_key',row.month):row for row in collection_jobs}
     last_job={}
@@ -105,6 +106,9 @@ def read_dashboard(db, account_id, params, *, now=None):
             end=datetime.strptime(shifted_month(month,1)+'-01','%Y-%m-%d').date()
             expected={(begin+timedelta(days=i)).isoformat() for i in range((end-begin).days)}
             actual={p.period_key for p in group}
+            due_dates=expected
+            if config and config.frequency=='collection':
+                due_dates={day for day in expected if day<current.date().isoformat()}
             basis=('bill_type','fee_type','dimensions','currency_source')
             valid=actual==expected and all(p.coverage.get('status')=='complete' for p in group)
             valid=valid and all(all(p.coverage.get(k)==group[0].coverage.get(k) for k in basis) for p in group)
@@ -115,7 +119,8 @@ def read_dashboard(db, account_id, params, *, now=None):
                 coverage={**group[0].coverage,'status':'complete' if valid else 'incomplete'},
                 granularity='day',latest_job_id=max(p.latest_job_id for p in group),
                 update_time=max(p.update_time for p in group),
-                covered_dates=sorted(actual),covered_through=max(actual),missing_dates=sorted(expected-actual))
+                covered_dates=sorted(actual),covered_through=max(actual),
+                missing_dates=sorted(due_dates-actual))
         # 对每个实际日分别检查，其他日的成功不能遮住较早日的失败或待执行。
         current_by_key={p.period_key:p for p in group}
         relevant=[j for k,j in latest_by_key.items() if j.month==month and (
@@ -166,6 +171,8 @@ def read_dashboard(db, account_id, params, *, now=None):
             elif current.strftime('%Y-%m-%d') < due:
                 status = 'not_due'
             months.append({'month': month, 'total': money(period.total) if period else None,
+                'reconciliation_status': ('reconciled' if period.coverage.get('reconciled') else 'collected')
+                    if period and period.granularity=='month' else 'unreconciled',
                 'status': status, 'coverage_complete': complete(period), 'source_granularity': period.granularity if period else None,
                 'covered_dates':getattr(period,'covered_dates',[]) if period else [],
                 'covered_through':getattr(period,'covered_through',None) if period else None,
