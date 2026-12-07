@@ -1,4 +1,5 @@
 import { examplePages } from './examples';
+import { externalSites } from './externalSites';
 // 菜单与业务地址共用一份声明；成员详情归属于组织架构。
 export default [
   { path: '/initialize', layout: false, component: './InitializationPage', hideInMenu: true },
@@ -19,6 +20,7 @@ export default [
   { path: '/jd/authorizations', name: '京东授权', icon: 'KeyOutlined', component: './JdAuthorizationsPage' },
   { path: '/settings', name: '管理设置', icon: 'SettingOutlined', component: './SettingsPage' },
   { path: '/system-info', name: '系统信息', icon: 'InfoCircleOutlined', component: './SystemInfoPage' },
+  ...externalSites.map(({ path, name, icon }) => ({ path, name, icon, component: './ExternalSitePage' })),
   { path: '/ui-standards/design', name: '设计标准', icon: 'BgColorsOutlined', component: './DesignStandardsPage' },
   { path: '/ui-standards/table', name: '表格规范', icon: 'TableOutlined', component: './TableStandardsPage' },
   { path: '/ui-standards', redirect: '/ui-standards/design', hideInMenu: true },

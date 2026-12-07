@@ -1,0 +1,118 @@
+.external-site-page {
+  min-height: calc(100dvh - 56px);
+}
+
+.external-site-embedded {
+  position: relative;
+  height: calc(100dvh - 56px);
+  background: var(--app-surface);
+}
+
+.external-site-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.external-site-embedded .external-site-open {
+  position: absolute;
+  inset-block-start: 16px;
+  inset-inline-end: 16px;
+  opacity: 0.64;
+  transition: opacity 200ms;
+}
+
+.external-site-embedded .external-site-open:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+
+.external-site-ai {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 32px;
+  padding: 32px 16px;
+  background: var(--site-background);
+  color: var(--site-foreground, #121212);
+}
+
+.external-site-chatgpt { --site-background: #212121; --site-foreground: #fff; }
+.external-site-gemini { --site-background: #edf3ff; --site-foreground: #174788; }
+.external-site-deepseek { --site-background: #eef1ff; --site-foreground: #243fbd; }
+.external-site-kimi { --site-background: #002f5b; --site-foreground: #fff; }
+
+.external-site-ai-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.external-site-ai-brand img {
+  display: block;
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+}
+
+.external-site-ai h1, .external-site-zhunao h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+}
+
+.external-site-zhunao {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(24px, 8vw, 96px);
+  padding: 32px 16px;
+  background: #fffcf7;
+  color: #006fc4;
+}
+
+.external-site-zhunao-brand {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+
+.external-site-zhunao-brand p {
+  margin: 0;
+  font-size: clamp(24px, 4vw, 40px);
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.external-site-zhunao-logo { width: 96px; }
+.external-site-zhunao-mascot { width: 176px; max-width: 100%; }
+
+.external-site-zhunao-entry {
+  display: grid;
+  justify-items: center;
+  gap: 24px;
+  width: min(320px, 100%);
+  padding: 32px 24px;
+  border: 1px solid #e6f8ff;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.external-site-zhunao-entry .external-site-open {
+  background: #006fc4;
+  border-color: #006fc4;
+  color: #fff;
+}
+
+.external-site-zhunao-entry .external-site-open:is(:hover, :focus-visible) {
+  background: #00549e;
+  border-color: #00549e;
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .external-site-embedded .external-site-open { transition: none; }
+}

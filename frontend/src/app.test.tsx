@@ -1,9 +1,12 @@
-import { renderHook } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { getMenuData } from '@ant-design/pro-components';
 import { getMatchMenu } from '@umijs/route-utils';
-import { expect, it } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { expect, it, vi } from 'vitest';
 import routes from '../config/routes';
+import { externalSites } from '../config/externalSites';
 import { layout } from './app';
+import ExternalSitePage from './pages/ExternalSitePage';
 
 it('业务菜单按组织、门店和腾讯云分组，详情页归属对应菜单', () => {
   const { result } = renderHook(() => layout({}));
@@ -27,5 +30,60 @@ it('业务菜单按组织、门店和腾讯云分组，详情页归属对应菜�
   ]) {
     const selected = getMatchMenu(path, menuData, true).map(item => item.key);
     expect(selected).toEqual(expect.arrayContaining([parent, page]));
+  }
+});
+
+it('第三方系统和 AI工具使用对应的嵌入页或品牌入口页', () => {
+  const { result } = renderHook(() => layout({}));
+  const { menuData } = getMenuData(routes, undefined, undefined, result.current.menuDataRender);
+  expect(menuData.find(group => group.name === '第三方系统')?.children?.map(page => page.name)).toEqual(['煲览全国', '万店齐发', '珠脑']);
+  expect(menuData.find(group => group.name === 'AI工具')?.children?.map(page => page.name)).toEqual(['ChatGPT', 'Gemini', 'DeepSeek', 'Kimi']);
+  for (const site of externalSites) {
+    expect(getMatchMenu(site.path, menuData, true).map(item => item.key)).toContain(site.path);
+    const view = render(<MemoryRouter initialEntries={[site.path]}><ExternalSitePage /></MemoryRouter>);
+    const frame = screen.queryByTitle(site.name);
+    const page = screen.getByRole('region', { name: site.name });
+    if (['煲览全国', '万店齐发'].includes(site.name)) {
+      expect(frame?.getAttribute('src')).toBe(site.url);
+      expect(page.classList.contains('external-site-embedded')).toBe(true);
+      expect(within(page).queryByText(site.name)).toBeNull();
+    } else {
+      expect(frame).toBeNull();
+      expect(within(page).getByRole('heading', { name: site.name === '珠脑' ? '珠脑 BI' : site.name })).toBeTruthy();
+      expect(page.querySelector('img')?.getAttribute('src')).toMatch(/^\/branding\/external\//);
+    }
+    const open = within(page).getByRole('link', { name: '在浏览器中打开' });
+    expect(open.getAttribute('href')).toBe(site.url);
+    expect(open.getAttribute('target')).toBe('_blank');
+    view.unmount();
+  }
+});
+
+it('嵌入菜单点击时收起侧栏，品牌入口菜单仅显示浏览器打开标识', () => {
+  const { result } = renderHook(() => layout({}));
+  const renderItem = result.current.menuItemRender;
+  if (typeof renderItem !== 'function') throw new Error('菜单渲染函数未配置');
+  for (const site of externalSites) {
+    const onCollapse = vi.fn();
+    const item = { path: site.path, name: site.name, isUrl: false, onClick: onCollapse };
+    const view = render(<MemoryRouter>{renderItem(item, <span>{site.name}</span>, {} as never)}</MemoryRouter>);
+    const link = screen.getByRole('link', { name: site.name });
+    const marker = screen.queryByTitle('需在浏览器中打开');
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(link.getAttribute('href')).toBe(site.path);
+    expect(link.getAttribute('target')).toBeNull();
+    if ('brand' in site) {
+      expect(marker).not.toBeNull();
+      expect(link.contains(marker)).toBe(true);
+      fireEvent.click(marker!);
+      expect(onCollapse).not.toHaveBeenCalled();
+      fireEvent.click(link);
+      expect(onCollapse).not.toHaveBeenCalled();
+    } else {
+      expect(marker).toBeNull();
+      fireEvent.click(link);
+      expect(onCollapse).toHaveBeenCalledOnce();
+    }
+    view.unmount();
   }
 });
