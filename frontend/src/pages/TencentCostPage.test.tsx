@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { TencentCostPage } from './TencentCostPage';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -32,4 +32,32 @@ it('自动采集关闭时可补采整月，设置只发送开关与对账日', a
   await waitFor(()=>expect(screen.getByRole('switch',{name:'自动采集'})).toBeEnabled());
   fireEvent.click(screen.getByRole('switch',{name:'自动采集'}));
   await waitFor(()=>expect(writes[1].body).toEqual({revision:2,is_enabled:true,reconcile_day:3}));
+});
+
+it('采集任务列表使用实际执行时间，详情标题旁可以复制任务 ID', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText}});
+  onTestFinished(() => {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+  const job = { id: '1', task_type: 'daily', period_key: '2026-12-05', status: 'succeeded',
+    scheduled_at: '2026-12-05T16:00:00Z', latest_started_at: '2026-12-05T16:01:02Z' };
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    const data = path.endsWith('/accounts') ? [{ id: '1', alias: '主账号', uin: '10001', is_enabled: true }]
+      : path.includes('/cost-jobs?') ? [job] : path.endsWith('/cost-jobs/1') ? job
+      : { is_enabled: true, revision: 2, reconcile_day: 3 };
+    return new Response(JSON.stringify({ data, meta: { total: 1 } }));
+  }));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  expect(await screen.findByText('2026-12-06 00:01:02')).toBeVisible();
+  expect(screen.queryByText('2026-12-06 00:00:00')).toBeNull();
+  fireEvent.click(screen.getByText('详情'));
+  const detail = screen.getByText('采集任务详情').closest<HTMLElement>('[role=dialog]')!;
+  const account = await within(detail).findByText('主账号（10001）');
+  await waitFor(() => expect(account).toBeVisible());
+  expect(within(detail).getByText('任务 ID 1')).toBeVisible();
+  fireEvent.click(within(detail).getByLabelText('复制任务 ID'));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('1'));
 });

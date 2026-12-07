@@ -1,5 +1,6 @@
 """腾讯云日/月期间的可靠受理和一致查询接口。"""
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, localcontext
 import hashlib
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -11,6 +12,7 @@ from app.config import get_settings
 from app.dependencies import get_runtime
 from app.persistence.models import (TencentAccount, TencentSyncConfig, TencentSyncJob,
     TencentSyncAttempt, TencentCostPeriod, TencentCostItem, ChangeLog)
+from app.sync.change_records import executor_name
 from app.web import utc_datetime
 from .access import require_action, require_dataset, require_account, require_actor
 from .errors import TencentError
@@ -164,7 +166,48 @@ def update_config(account_id: int, body: CostConfigBody, request: Request, ident
     return {'data': result, 'meta': {}}
 
 
+def reconciliation_data(receipt):
+    reconciliation = (receipt or {}).get('reconciliation')
+    if reconciliation and reconciliation.get('missing_days') and 'previous_total' in reconciliation:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            previous_total = Decimal(reconciliation['previous_total'] or '0')
+            adjustment = Decimal(reconciliation['total']) - previous_total
+        reconciliation = {**reconciliation, 'adjustment_amount': format(adjustment, '.8f')}
+    return reconciliation
+
+
+def attempt_summary(attempt):
+    output = attempt.execution_output
+    result = {key: output[key] for key in ('row_count', 'total', 'currency') if key in output} if output else None
+    if result is not None and output.get('reconciliation'):
+        reconciliation = reconciliation_data(output)
+    else:
+        reconciliation = None
+    return {'id': str(attempt.id), 'attempt_no': attempt.attempt_no, 'status': attempt.status,
+            'error_code': attempt.error_code, 'started_at': utc_datetime(attempt.started_at),
+            'finished_at': utc_datetime(attempt.finished_at), 'execution_output': result, 'reconciliation': reconciliation}
+
+
+def execution_summary(attempts):
+    latest = attempts[-1] if attempts else None
+    return {'attempt_count': len(attempts),
+            'first_started_at': utc_datetime(attempts[0].started_at) if attempts else None,
+            'latest_started_at': utc_datetime(latest.started_at) if latest else None,
+            'latest_attempt': attempt_summary(latest) if latest else None}
+
+
+def job_executor_name(db, job):
+    snapshot = job.snapshot
+    if snapshot.get('execution_identity', '').startswith('system-'):
+        return '系统'
+    actor = snapshot.get('actor_id')
+    name = executor_name(db, actor) if actor else None
+    return None if name == actor else name
+
+
 def job_data(job, predecessor_status=None):
+    reconciliation = reconciliation_data(job.commit_receipt)
     return {'requested_scope':job.snapshot.get('requested_scope'),'requested_periods':job.snapshot.get('requested_periods',[]),
         'expanded':job.snapshot.get('expanded',False),'expansion_reasons':job.snapshot.get('expansion_reasons',[]),
         'outside_known_source_window':job.snapshot.get('outside_known_source_window',[]),'not_due':job.snapshot.get('not_due',[]),
@@ -178,7 +221,7 @@ def job_data(job, predecessor_status=None):
         'scheduled_at':job.snapshot.get('scheduled_at'), 'task_type':job.task_type,
         'display_status': ('waiting_daily' if job.task_type=='monthly' else 'waiting_previous')
             if job.status=='pending' and job.predecessor_id and predecessor_status not in ('succeeded','failed') else job.status,
-        'reconciliation':(job.commit_receipt or {}).get('reconciliation'),
+        'reconciliation':reconciliation,
         'blocked_months':job.snapshot.get('blocked_months',[]) if job.kind=='batch' else None,
         'id': str(job.id), 'account_id': str(job.account_id), 'config_id': str(job.config_id), 'month': job.month,
         'status': job.status, 'error_code': job.error_code, 'create_time': utc_datetime(job.create_time),
@@ -292,8 +335,9 @@ def get_job(job_id: int, request: Request, identity=Depends(require_action('tenc
         request.state.tencent_target=readable_account(db,job.account_id).uin
         attempts = db.scalars(select(TencentSyncAttempt).where(TencentSyncAttempt.job_id==job.id).order_by(TencentSyncAttempt.attempt_no)).all()
         previous=db.get(TencentSyncJob,job.predecessor_id) if job.predecessor_id else None
-        return {'data': {**job_data(job, previous.status if previous else None), 'children':[job_data(row) for row in db.scalars(select(TencentSyncJob).where(TencentSyncJob.parent_job_id==job.id).order_by(TencentSyncJob.id))] if job.kind=='batch' else [], 'attempts': [{'id':str(row.id), 'attempt_no':row.attempt_no,
+        return {'data': {**job_data(job, previous.status if previous else None), **execution_summary(attempts), 'executor_name':job_executor_name(db, job), 'children':[job_data(row) for row in db.scalars(select(TencentSyncJob).where(TencentSyncJob.parent_job_id==job.id).order_by(TencentSyncJob.id))] if job.kind=='batch' else [], 'attempts': [{'id':str(row.id), 'attempt_no':row.attempt_no,
             'status':row.status, 'execution_input':row.execution_input, 'execution_output':row.execution_output,
+            'reconciliation':reconciliation_data(row.execution_output),
             'return_state':row.return_state,
             'input_capture_status':'CAPTURED',
             'output_capture_status':('CAPTURED' if row.execution_output is not None else 'FAILED') if row.return_state=='VALUE' else 'NO_CONTENT' if row.return_state=='NOT_RETURNED' else 'UNAVAILABLE',
@@ -304,7 +348,8 @@ def get_job(job_id: int, request: Request, identity=Depends(require_action('tenc
 @router.get('/accounts/{account_id}/cost-jobs', operation_id='tencent_cost_job_list')
 def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_size: int=Query(100,ge=1,le=100),
     collection: bool=False, task_type: Literal['daily','monthly','manual'] | None=None,
-    status: Literal['pending','running','retry_wait','succeeded','failed','stopped','waiting_daily','waiting_previous'] | None=None,
+    status: Literal['pending','running','retry_wait','succeeded','failed','stopped','waiting_daily','waiting_previous','waiting'] | None=Query(
+        None, description='任务状态。waiting 匹配全部排队、前序等待和等待重试的任务。'),
     identity=Depends(require_action('tencent.job.read')), runtime=Depends(get_runtime)):
     with runtime.sessions() as db:
         request.state.tencent_target=readable_account(db, account_id).uin
@@ -315,7 +360,9 @@ def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_s
             stmt=stmt.where(TencentSyncJob.kind=='period')
         if task_type:
             stmt=stmt.where(TencentSyncJob.task_type==task_type)
-        if status in ('waiting_daily','waiting_previous'):
+        if status == 'waiting':
+            stmt = stmt.where(TencentSyncJob.status.in_(('pending', 'retry_wait')))
+        elif status in ('waiting_daily','waiting_previous'):
             stmt=stmt.where(TencentSyncJob.status=='pending', TencentSyncJob.predecessor_id.is_not(None),
                             or_(previous.status.is_(None),previous.status.not_in(('succeeded','failed'))),
                             TencentSyncJob.task_type==('monthly' if status=='waiting_daily' else 'manual'))
@@ -324,8 +371,27 @@ def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_s
             if status=='pending':
                 stmt=stmt.where(or_(TencentSyncJob.predecessor_id.is_(None),previous.status.in_(('succeeded','failed'))))
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
-        rows=db.execute(stmt.order_by(TencentSyncJob.id.desc()).offset((page-1)*page_size).limit(page_size))
-        return {'data':[job_data(job, prior) for job,prior in rows], 'meta':{'page':page,'page_size':page_size,'total':total,'limit':page_size}}
+        rows=db.execute(stmt.order_by(TencentSyncJob.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
+        latest_by_job = {}
+        if rows:
+            latest_numbers = (
+                select(TencentSyncAttempt.job_id, func.max(TencentSyncAttempt.attempt_no).label('number'))
+                .where(TencentSyncAttempt.job_id.in_([job.id for job, _ in rows]))
+                .group_by(TencentSyncAttempt.job_id)
+                .subquery()
+            )
+            attempts = db.scalars(
+                select(TencentSyncAttempt)
+                .join(latest_numbers, and_(TencentSyncAttempt.job_id == latest_numbers.c.job_id,
+                                           TencentSyncAttempt.attempt_no == latest_numbers.c.number))
+            )
+            latest_by_job = {attempt.job_id: attempt_summary(attempt) for attempt in attempts}
+        data = []
+        for job, prior in rows:
+            latest = latest_by_job.get(job.id)
+            data.append({**job_data(job, prior), 'latest_attempt': latest,
+                         'latest_started_at': latest['started_at'] if latest else None})
+        return {'data': data, 'meta': {'page': page, 'page_size': page_size, 'total': total, 'limit': page_size}}
 
 
 class ManualMonths(BaseModel):

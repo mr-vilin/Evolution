@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Form, Modal, Select, Space, Switch } from 'antd';
+import { Alert, App, Button, Card, DatePicker, Form, Modal, Select, Space, Switch, theme } from 'antd';
 import type { TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
 import { TencentCostTableCard } from '../components/TencentCostTableCard';
+import { CopyValue } from '../components/CopyValue';
 import { TencentTime } from '../components/tencentPresentation';
-import { TencentCostJobDetail, costJobReason, costStatusTag, costStatuses, type CostJob } from '../components/TencentCostJobDetail';
+import { TencentCostJobDetail, costExecutionStatuses, collectionResult, costStatusTag, costTaskTypes, type CostJob } from '../components/TencentCostJobDetail';
 import { query, request } from '../services/http';
 import { useResource } from '../services/useResource';
 import type { TencentAccount } from './TencentAccountsPage';
 
 interface CostConfig { revision:number; is_enabled:boolean; reconcile_day:number; latest_eligible_month:string }
-const types: Record<string,string> = {daily:'每日采集',monthly:'每月核对',manual:'手工采集'};
+const types = costTaskTypes;
 const options = (values:Record<string,string>) => Object.entries(values).map(([value,label])=>({value,label}));
 
 function CostAccountPanel({account}:{account:TencentAccount}) {
@@ -32,6 +33,7 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
   const [error,setError] = useState('');
   const keys = useRef(new Map<string,string>());
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const current=config.data;
   const writable=Boolean(current && account.is_enabled && !busy && !config.loading);
   const reloadJobs=jobs.reload, reloadDetail=detail.reload;
@@ -74,12 +76,10 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
 
   const columns: TableColumnsType<CostJob> = [
     {key:'type',title:'任务类型',fixed:'left',width:120,render:(_,job)=>types[job.task_type ?? ''] ?? '历史任务'},
-    {key:'period',title:'账单日期或月份',width:160,render:(_,job)=>job.period_key ?? job.month ?? '-'},
+    {key:'period',title:'采集日期',width:160,render:(_,job)=>job.period_key ?? job.month ?? '-'},
     {key:'status',title:'状态',width:180,render:(_,job)=>costStatusTag(job.display_status ?? job.status)},
-    {key:'result',title:'结果',width:260,render:(_,job)=>job.reconciliation ? (
-        job.reconciliation.missing_days ? `原日账缺 ${job.reconciliation.missing_days} 天，整月 ${job.reconciliation.total} 元`
-        : `核对差额 ${job.reconciliation.difference} 元`) : job.status==='succeeded' ? '已写入费用' : costJobReason(job.error_code)},
-    {key:'time',title:'计划时间',width:180,render:(_,job)=><TencentTime value={job.scheduled_at} />},
+    {key:'result',title:'执行结果',width:260,render:(_,job)=>collectionResult(job)},
+    {key:'time',title:'执行时间',width:180,render:(_,job)=><TencentTime value={job.latest_started_at} />},
     {key:'detail',title:'操作',fixed:'right',width:96,render:(_,job)=><Button type="link" onClick={()=>setJobId(job.id)}>详情</Button>},
   ];
   return <Space orientation="vertical" size={24} style={{width:'100%'}}>
@@ -103,7 +103,7 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
         <Select allowClear aria-label="任务类型" placeholder="任务类型" style={{width:140}} options={options(types)}
           value={type} onChange={v=>{setType(v);setPage(1);}} />
         <Select allowClear aria-label="任务状态" placeholder="任务状态" style={{width:180}}
-          options={options(Object.fromEntries(['pending','waiting_daily','waiting_previous','running','retry_wait','succeeded','failed','stopped'].map(k=>[k,costStatuses[k]])))}
+          options={options(costExecutionStatuses)}
           value={status} onChange={v=>{setStatus(v);setPage(1);}} />
         <Button type="primary" disabled={!writable} onClick={()=>{
           setStart(current!.latest_eligible_month);setEnd(current!.latest_eligible_month);setOpen(true);setError('');
@@ -124,8 +124,8 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
       <p>{count ? `将创建 ${count} 条手工采集任务` : '结束月份须等于或晚于起始月份'}</p>
       {error && <Alert type="error" showIcon title={error} />}
     </Modal>
-    <Modal centered title="采集任务详情" open={Boolean(jobId)} width={760} footer={null} onCancel={()=>setJobId(null)}>
-      <ResourceState {...detail}>{detail.data && <TencentCostJobDetail key={jobId} job={detail.data} canRerun={account.is_enabled}
+    <Modal centered title={<Space size={8} wrap><span>采集任务详情</span>{jobId && <span className="caption-text" style={{color:token.colorInfoText}}>任务 ID {jobId}<CopyValue value={jobId} label="任务 ID" /></span>}</Space>} open={Boolean(jobId)} width={760} footer={null} onCancel={()=>setJobId(null)}>
+      <ResourceState {...detail}>{detail.data && <TencentCostJobDetail key={jobId} job={detail.data} account={account} canRerun={account.is_enabled}
         onRerun={id=>{setJobId(id);jobs.reload();}} />}</ResourceState>
     </Modal>
   </Space>;
