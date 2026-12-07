@@ -2,13 +2,14 @@ import type { ReactNode } from 'react';
 import type { RunTimeLayoutConfig } from '@umijs/max';
 import { Link } from '@umijs/max';
 import { Button, ConfigProvider, Space, theme } from 'antd';
-import { ApartmentOutlined, ShopOutlined, CloudOutlined, BgColorsOutlined, BookOutlined, SettingOutlined, InfoCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, ShopOutlined, CloudOutlined, BgColorsOutlined, BookOutlined, SettingOutlined, InfoCircleOutlined, QuestionCircleOutlined, GlobalOutlined, RobotOutlined, ExportOutlined } from '@ant-design/icons';
 import { AdminActions } from './components/AdminActions';
 import { useWorkspaceSettings } from './components/WorkspaceSettings';
 import { Providers } from './components/Providers';
 import { useThemeColors } from './theme/ThemeProvider';
 import { PageErrorBoundary } from './components/PageErrorBoundary';
 import settings from '../config/defaultSettings';
+import { findExternalSite } from '../config/externalSites';
 import { themeLogoUrl } from './branding/logo';
 import { buildInfo } from './buildInfo';
 import './styles.css';
@@ -42,6 +43,8 @@ export const layout: RunTimeLayoutConfig = () => {
       const stores = items.filter(item => item.path === '/stores');
       const tencent = items.filter(item => item.path?.startsWith('/tencent/'));
       const system = items.filter(item => ['/settings', '/system-info', '/jd/authorizations'].includes(item.path ?? ''));
+      const thirdParty = items.filter(item => item.path?.startsWith('/third-party/'));
+      const aiTools = items.filter(item => item.path?.startsWith('/ai-tools/'));
       const examples = items.filter(item => item.path?.startsWith('/examples/'));
       const standards = items.filter(item => item.path?.startsWith('/ui-standards/'));
       return [
@@ -49,6 +52,8 @@ export const layout: RunTimeLayoutConfig = () => {
         { path: '/store-management', name: '门店管理', icon: <ShopOutlined />, children: stores },
         { path: '/tencent-management', name: '腾讯云管理', icon: <CloudOutlined />, children: tencent },
         { path: '/system', name: '系统管理', icon: <SettingOutlined />, children: system },
+        { path: '/third-party', name: '第三方系统', icon: <GlobalOutlined />, children: thirdParty },
+        { path: '/ai-tools', name: 'AI工具', icon: <RobotOutlined />, children: aiTools },
         { path: '/ui-standards', name: 'UI标准', icon: <BgColorsOutlined />, children: standards },
         { path: '/examples', name: '参考案例', icon: <BookOutlined />, children: examples },
       ];
@@ -56,6 +61,14 @@ export const layout: RunTimeLayoutConfig = () => {
     // ProLayout 默认只绘制一级图标，二级页面保留原菜单 DOM 并补上路由图标。
     menuItemRender: (item, dom) => {
       const content = <span className="workspace-menu-leaf"><span className="workspace-menu-leaf-icon" aria-hidden="true">{item.icon}</span>{dom}</span>;
+      const site = findExternalSite(item.path);
+      if (site && 'brand' in site) return <Link to={site.path} onClick={item.isMobile ? item.onClick : undefined}>
+        <span className="workspace-external-menu">
+          {content}
+          <span className="workspace-external-menu-indicator" title="需在浏览器中打开" aria-hidden="true"><ExportOutlined /></span>
+        </span>
+      </Link>;
+      if (site) return <Link to={site.path} onClick={item.onClick}>{content}</Link>;
       return item.path ? <Link to={item.path} onClick={item.isMobile ? item.onClick : undefined}>{content}</Link> : content;
     },
     menuFooterRender: (props) => props?.collapsed ? null : <div className="workspace-menu-version">版本 V {buildInfo.version}</div>,

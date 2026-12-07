@@ -6,6 +6,10 @@
 .workspace-menu-leaf { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .workspace-menu-leaf-icon { display: inline-flex; flex: none; align-items: center; }
 .workspace-menu-leaf > div { min-width: 0; }
+.workspace-external-menu { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; }
+.workspace-external-menu > .workspace-menu-leaf { flex: 1; min-width: 0; overflow: hidden; }
+.workspace-external-menu-indicator { display: inline-flex; flex: none; align-items: center; color: var(--app-muted); }
+.ant-pro-layout .ant-pro-layout-content:has(.external-site-page) { padding: 0; max-width: none; }
 /* 菜单溢出仍可滚动，仅隐藏侧栏滚动条。 */
 .ant-pro-sider .ant-layout-sider-children > div { scrollbar-width: none; }
 .ant-pro-sider .ant-layout-sider-children > div::-webkit-scrollbar { display: none; }
