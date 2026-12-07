@@ -5,6 +5,12 @@ body { margin: 0; color: var(--app-text); background: var(--app-canvas); }
 .instance-label { padding: 8px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .page-heading h1 { margin: 0; font-size: 24px; line-height: 1.4; }
 .page-heading { margin-bottom: 20px; }
+.tencent-cost-page .ant-page-header-heading-title { flex-shrink: 0; }
+.tencent-cost-page .ant-page-header-heading-left { align-items: flex-end; }
+.tencent-cost-page .ant-page-header-heading-sub-title { min-width: 0; }
+.tencent-cost-account-heading { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tencent-cost-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tencent-cost-account-heading .table-action-button { flex-shrink: 0; }
 .org-grid{display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px}.toolbar{margin-bottom:16px}.block-gap{margin-top:16px!important}.detail-grid{display:grid;grid-template-columns:2fr 1fr;gap:16px}.detail-grid>:first-child{grid-row:span 2}.diff-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:20px}.diff-grid pre{white-space:pre-wrap;word-break:break-word;max-height:480px;overflow:auto}.credential{margin-top:18px;padding:16px;background:var(--app-canvas);border-radius:8px;word-break:break-all}.ant-form-inline{gap:8px}.ant-table-wrapper{margin-top:8px}.system-info-list{margin:0;padding-left:20px;color:var(--app-muted)}.system-info-list li{margin:8px 0}
 .org-grid { align-items: start; min-height: 0; }
 body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; }
@@ -162,3 +168,20 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .raw-change-diff-row > .raw-change-after { background: var(--app-accent-bg); color: var(--app-accent); }
 .table-action-button.ant-btn:not(:disabled):not(.ant-btn-dangerous) { color: #595959; }
 .table-action-button.ant-btn:not(:disabled):not(.ant-btn-dangerous):is(:hover, :focus-visible) { color: var(--app-primary); }
+
+/* 采集任务详情与历史的同弹窗页面切换。 */
+.tencent-cost-job-viewport { overflow: hidden; }
+.tencent-cost-job-view-history { animation: tencent-cost-job-slide-in 240ms ease-out; }
+.tencent-cost-job-view-detail { animation: tencent-cost-job-slide-back 240ms ease-out; }
+.tencent-cost-job-history-action { display: flex; justify-content: flex-end; }
+@keyframes tencent-cost-job-slide-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes tencent-cost-job-slide-back {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tencent-cost-job-view-history, .tencent-cost-job-view-detail { animation: none; }
+}

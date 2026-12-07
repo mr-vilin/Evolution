@@ -43,12 +43,29 @@ def test_monthly_waits_for_all_daily_attempts(cost_http, monkeypatch):
         assert worker.run_once()
         detail = client.get('/admin/api/tencent/cost-jobs/' + daily['id']).json()['data']
         assert len(detail['attempts']) == attempt + 1
+        assert detail['attempt_count'] == attempt + 1
+        assert detail['executor_name'] == '系统'
+        assert detail['first_started_at'] == detail['attempts'][0]['started_at']
+        assert detail['latest_started_at'] == detail['attempts'][-1]['started_at']
+        listed = next(job for job in client.get(base+'/cost-jobs?collection=true').json()['data'] if job['id'] == daily['id'])
+        assert listed['latest_started_at'] == detail['latest_started_at']
+        assert listed['latest_attempt']['error_code'] == detail['attempts'][-1]['error_code']
         if attempt < 2:
             assert detail['status'] == 'retry_wait'
+            waiting_url = base + '/cost-jobs?collection=true&status=waiting&page_size=1'
+            first = client.get(waiting_url).json()
+            second = client.get(waiting_url + '&page=2').json()
+            assert first['meta']['total'] == second['meta']['total'] == 2
+            assert {first['data'][0]['id'], second['data'][0]['id']} == {daily['id'], monthly['id']}
             assert not worker.run_once()
             now[0] += timedelta(minutes=2)
     assert detail['status'] == 'failed'
     assert worker.run_once()
+    reconciliation = client.get('/admin/api/tencent/cost-jobs/' + monthly['id']).json()['data']['reconciliation']
+    assert reconciliation['missing_days'] == 30
+    assert reconciliation['previous_total'] is None
+    assert reconciliation['difference'] is None
+    assert reconciliation['adjustment_amount'] == reconciliation['total']
     view = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11').json()['data']
     assert view['months'][0]['reconciliation_status'] == 'reconciled'
 
@@ -69,6 +86,9 @@ def test_manual_month_range_when_auto_off_is_idempotent_and_serial(cost_http, mo
     assert client.post(base+'/collection-months',json={**body,'start_month':'2026-10'}).status_code==409
     page=client.get(base+'/cost-jobs?collection=true&status=waiting_previous&page_size=1').json()
     assert page['meta']['total']==2 and page['data'][0]['month']=='2026-11'
+    waiting = client.get(base + '/cost-jobs?collection=true&status=waiting').json()
+    assert waiting['meta']['total'] == 3
+    assert {job['id'] for job in waiting['data']} == {job['id'] for job in jobs}
     worker=TencentCostWorker(sessions,app.dependency_overrides[get_settings](),daily_transport,now=lambda:now)
     for job in jobs:
         claim=worker.claim()
