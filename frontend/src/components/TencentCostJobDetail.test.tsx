@@ -24,10 +24,14 @@ it('详情显示关键字段及倒序执行历史，人工重跑关联原任务'
   expect(screen.getByText('采集 2 条，账单金额 12.00元')).toBeVisible();
   expect(screen.queryByText('original-id-a')).toBeNull();
   expect(screen.queryByText('第 1 次')).toBeNull();
-  fireEvent.click(screen.getByText('执行历史'));
+  fireEvent.click(screen.getByRole('button', { name: '执行历史' }));
   await waitFor(() => expect(screen.getByText('第 1 次')).toBeVisible());
   expect(screen.getByText('第 2 次').closest('tr')?.nextElementSibling).toBe(screen.getByText('第 1 次').closest('tr'));
   expect(screen.queryByText('最大总尝试次数')).toBeNull();
+  expect(screen.queryByText('主账号')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '返回详情' }));
+  expect(screen.getByText('主账号')).toBeVisible();
+  expect(screen.queryByText('第 1 次')).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '人工重跑' }));
   await waitFor(() => expect(next).toHaveBeenCalledWith('8'));

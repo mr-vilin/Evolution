@@ -1,13 +1,132 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { TencentCostPage } from './TencentCostPage';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('采集结果展示核对零差额、缺账差额、具体原因和空值', async () => {
+  const jobs = [
+    { id: '1', task_type: 'monthly', period_key: '2026-11', status: 'succeeded',
+      reconciliation: { missing_days: 0, total: '120.00000000', difference: '0.00000000' } },
+    { id: '2', task_type: 'daily', period_key: '2026-12-03', status: 'stopped', error_code: 'TENCENT_COLLECTION_DISABLED' },
+    { id: '3', task_type: 'daily', period_key: '2026-12-04', status: 'pending' },
+    { id: '4', task_type: 'monthly', period_key: '2026-10', status: 'succeeded',
+      reconciliation: { missing_days: 2, total: '100.00000000', difference: null, adjustment_amount: '-0.00000001' } },
+    { id: '5', task_type: 'monthly', period_key: '2026-09', status: 'succeeded',
+      reconciliation: { missing_days: 0, total: '100.00000000', difference: '9007199254740992.12999999' } },
+    { id: '6', task_type: 'monthly', period_key: '2026-08', status: 'succeeded',
+      reconciliation: { missing_days: 3, total: '100.00000000', difference: null, adjustment_amount: '-1.99999999' } },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    const data = path.endsWith('/accounts') ? [{ id: '1', alias: '主账号', uin: '10001', is_enabled: true }]
+      : path.includes('/cost-jobs?') ? jobs : { is_enabled: true, revision: 2, reconcile_day: 3 };
+    return new Response(JSON.stringify({ data, meta: { total: jobs.length } }));
+  }));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  expect(await screen.findByText('核对成功，差额0.00元')).toBeVisible();
+  expect(screen.getByText('缺账2天，核对差额0.00元')).toBeVisible();
+  expect(screen.getByText('核对成功，差额9007199254740992.12元')).toBeVisible();
+  expect(screen.getByText('缺账3天，核对差额-1.99元')).toBeVisible();
+  expect(screen.getByText('自动采集已关闭')).toBeVisible();
+  const pendingRow = screen.getByText('2026-12-04').closest('tr');
+  expect(pendingRow?.cells[3]).toHaveTextContent(/^\-$/);
+});
+
+it('采集任务列表每十秒刷新，打开的任务详情只查询一次', async () => {
+  const intervals = vi.spyOn(window, 'setInterval');
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  let jobReads = 0;
+  let detailReads = 0;
+  const job = { id: '1', task_type: 'daily', period_key: '2026-12-05' };
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    let data: unknown = [];
+    if (path.endsWith('/accounts')) data = [{ id: '1', alias: '主账号', uin: '10001', is_enabled: true }];
+    if (path.endsWith('/cost-config')) data = { is_enabled: true, revision: 2, reconcile_day: 3 };
+    if (path.includes('/cost-jobs?')) {
+      jobReads += 1;
+      data = [{ ...job, status: jobReads === 1 ? 'pending' : 'succeeded' }];
+    }
+    if (path.endsWith('/cost-jobs/1')) {
+      detailReads += 1;
+      data = { ...job, status: 'pending' };
+    }
+    return new Response(JSON.stringify({ data, meta: { total: 1 } }));
+  }));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  expect(await screen.findByText('2026-12-05')).toBeVisible();
+  fireEvent.click(screen.getByText('详情'));
+  await waitFor(() => expect(detailReads).toBe(1));
+  const refreshIntervals = intervals.mock.calls.filter(([, delay]) => delay === 10000);
+  expect(refreshIntervals).toHaveLength(1);
+  const [refresh] = refreshIntervals[0];
+  act(() => refresh());
+  expect(await screen.findByText('写入费用完成')).toBeVisible();
+  expect(jobReads).toBe(2);
+  act(() => refresh());
+  await waitFor(() => expect(jobReads).toBe(3));
+  expect(detailReads).toBe(1);
+});
+
+it.each([2, 5])('账号数量为 %i 时不显示分页', async count => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    const data = path.endsWith('/accounts') ? Array.from({ length: count }, (_, index) => ({
+      id: String(index + 1), alias: `账号${index + 1}`, uin: String(10001 + index), is_enabled: true,
+    })) : path.endsWith('/cost-config') ? { is_enabled: true, revision: 2, reconcile_day: 3 } : [];
+    return new Response(JSON.stringify({ data, meta: { total: 0 } }));
+  }));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  fireEvent.click(await screen.findByLabelText('切换账号'));
+  const modal = (await screen.findByText('切换腾讯云账号')).closest('.ant-modal') as HTMLElement;
+  expect(within(modal).getAllByRole('radio')).toHaveLength(count);
+  expect(modal.querySelector('.ant-pagination')).toBeNull();
+});
+
+it('在数据采集标题旁切换账号并加载对应的采集设置和任务', async () => {
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    paths.push(path);
+    const data = path.endsWith('/accounts') ? Array.from({ length: 6 }, (_, index) => ({
+      id: String(index + 1), alias: `账号${index + 1}`, uin: String(10001 + index), is_enabled: true,
+    })) : path.endsWith('/cost-config') ? {
+      is_enabled: path.includes('/6/'), revision: 2, reconcile_day: 3, latest_eligible_month: '2026-11',
+    } : [];
+    return new Response(JSON.stringify({ data, meta: { total: 0 } }));
+  }));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  const header = screen.getByTestId('pro-page-header');
+  expect(within(header).getByRole('heading', { name: '数据采集' })).toBeVisible();
+  const switchButton = await within(header).findByLabelText('切换账号');
+  expect(within(header).getByText('账号：账号1（10001）')).toBeVisible();
+  fireEvent.click(switchButton);
+  const modal = (await screen.findByText('切换腾讯云账号')).closest('.ant-modal') as HTMLElement;
+  expect(within(modal).getAllByRole('radio')).toHaveLength(5);
+  expect(within(modal).getByRole('radio', { name: '账号1（10001）' })).toBeChecked();
+  fireEvent.click(within(modal).getByTitle('2'));
+  expect(within(modal).getAllByRole('radio')).toHaveLength(1);
+  fireEvent.click(within(modal).getByRole('radio', { name: '账号6（10006）' }));
+  expect(within(header).getByText('账号：账号1（10001）')).toBeVisible();
+  fireEvent.click(within(modal).getByRole('button', { name: /确\s*定/ }));
+  await waitFor(() => expect(screen.getByRole('switch', { name: '自动采集' })).toBeChecked());
+  expect(within(header).getByText('账号：账号6（10006）')).toBeVisible();
+  expect(paths).toContain('/admin/api/tencent/accounts/6/cost-config');
+  expect(paths.some(path => path.startsWith('/admin/api/tencent/accounts/6/cost-jobs?'))).toBe(true);
+  fireEvent.click(switchButton);
+  expect(within(modal).getByRole('radio', { name: '账号6（10006）' })).toBeChecked();
+  fireEvent.click(within(modal).getByTitle('1'));
+  fireEvent.click(within(modal).getByRole('radio', { name: '账号1（10001）' }));
+  fireEvent.click(within(modal).getByRole('button', { name: /取\s*消/ }));
+  expect(within(header).getByText('账号：账号6（10006）')).toBeVisible();
+});
 
 it('自动采集关闭时可补采整月，设置只发送开关与对账日', async () => {
   let enabled = false;
+  let reconcileDay = 3;
+  const jobQueries: string[] = [];
   const writes: Array<{path:string;body:Record<string,unknown>}> = [];
   vi.stubGlobal('fetch',vi.fn(async (path:string, options:RequestInit) => {
     const body=options.body ? JSON.parse(String(options.body)) : undefined;
@@ -15,15 +134,23 @@ it('自动采集关闭时可补采整月，设置只发送开关与对账日', a
     let data: unknown = [];
     if (path.endsWith('/accounts')) data=[{id:'1',alias:'主账号',uin:'10001',is_enabled:true}];
     if (path.endsWith('/cost-config')) {
-      if (body) enabled=body.is_enabled;
-      data={is_enabled:enabled,revision:2,reconcile_day:3,latest_eligible_month:'2026-11'};
+      if (body) {enabled=body.is_enabled;reconcileDay=body.reconcile_day;}
+      data={is_enabled:enabled,revision:2,reconcile_day:reconcileDay,latest_eligible_month:'2026-11'};
     }
-    if (path.includes('/cost-jobs?')) data=[{id:'2',task_type:'monthly',period_key:'2026-11',status:'pending',display_status:'waiting_daily'}];
+    if (path.includes('/cost-jobs?')) {
+      jobQueries.push(path);
+      data=[{id:'2',task_type:'monthly',period_key:'2026-11',status:'pending',display_status:'waiting_daily'}];
+    }
     if (path.endsWith('/collection-months')) data=[{id:'3'}];
     return new Response(JSON.stringify({data,meta:{total:1}}));
   }));
   render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
-  expect(await screen.findByText('等待每日采集结束')).toBeVisible();
+  expect(await screen.findByText('等待执行')).toBeVisible();
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '任务状态' }));
+  const dropdown = (await screen.findByText('执行中')).closest('.ant-select-dropdown') as HTMLElement;
+  expect(within(dropdown).getAllByText(/^(等待执行|执行中|执行成功|执行失败|已停止)$/)).toHaveLength(5);
+  fireEvent.click(within(dropdown).getByText('等待执行'));
+  await waitFor(() => expect(jobQueries.some(path => path.includes('status=waiting'))).toBe(true));
   expect(screen.queryByText('重试与执行限制')).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'补采历史账单'}));
   expect(await screen.findByText('将创建 1 条手工采集任务')).toBeInTheDocument();
@@ -31,7 +158,29 @@ it('自动采集关闭时可补采整月，设置只发送开关与对账日', a
   await waitFor(()=>expect(writes[0].body).toMatchObject({start_month:'2026-11',end_month:'2026-11'}));
   await waitFor(()=>expect(screen.getByRole('switch',{name:'自动采集'})).toBeEnabled());
   fireEvent.click(screen.getByRole('switch',{name:'自动采集'}));
+  const enabledModal = (await screen.findByText('开启自动采集')).closest('.ant-modal') as HTMLElement;
+  expect(writes).toHaveLength(1);
+  expect(screen.getByRole('switch',{name:'自动采集'})).not.toBeChecked();
+  fireEvent.click(within(enabledModal).getByRole('button', { name: /取\s*消/ }));
+  expect(writes).toHaveLength(1);
+  fireEvent.click(screen.getByRole('switch',{name:'自动采集'}));
+  fireEvent.click(within(enabledModal).getByRole('button', { name: /确\s*定/ }));
   await waitFor(()=>expect(writes[1].body).toEqual({revision:2,is_enabled:true,reconcile_day:3}));
+  await waitFor(()=>expect(screen.getByRole('switch',{name:'自动采集'})).toBeChecked());
+  fireEvent.click(screen.getByRole('switch',{name:'自动采集'}));
+  const disabledModal = (await screen.findByText('关闭自动采集')).closest('.ant-modal') as HTMLElement;
+  expect(writes).toHaveLength(2);
+  fireEvent.click(within(disabledModal).getByRole('button', { name: /取\s*消/ }));
+  fireEvent.mouseDown(screen.getByLabelText('每月对账日'));
+  fireEvent.click(await screen.findByText('5 日'));
+  const dayModal = (await screen.findByText('修改对账日')).closest('.ant-modal') as HTMLElement;
+  expect(writes).toHaveLength(2);
+  fireEvent.click(within(dayModal).getByRole('button', { name: /取\s*消/ }));
+  expect(writes).toHaveLength(2);
+  fireEvent.mouseDown(screen.getByLabelText('每月对账日'));
+  fireEvent.click(await screen.findByText('5 日'));
+  fireEvent.click(within(dayModal).getByRole('button', { name: /确\s*定/ }));
+  await waitFor(()=>expect(writes[2].body).toEqual({revision:2,is_enabled:true,reconcile_day:5}));
 });
 
 it('采集任务列表使用实际执行时间，详情标题旁可以复制任务 ID', async () => {
@@ -57,7 +206,8 @@ it('采集任务列表使用实际执行时间，详情标题旁可以复制任�
   const detail = screen.getByText('采集任务详情').closest<HTMLElement>('[role=dialog]')!;
   const account = await within(detail).findByText('主账号（10001）');
   await waitFor(() => expect(account).toBeVisible());
-  expect(within(detail).getByText('任务 ID 1')).toBeVisible();
+  expect(within(detail).queryByText('任务 ID 1')).toBeNull();
+  expect(within(detail).getByLabelText('复制任务 ID')).toBeVisible();
   fireEvent.click(within(detail).getByLabelText('复制任务 ID'));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('1'));
 });
