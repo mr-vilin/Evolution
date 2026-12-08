@@ -11,6 +11,61 @@ from test_tencent_accounts_mysql import tencent_http
 from test_tencent_cost_mysql import cost_http, enable_cost, run_job, wire
 
 
+def test_overview_metrics_and_product_comparisons_read_outside_chart_range(cost_http, monkeypatch):
+    from app.tencent import cost_dashboard
+
+    class NovemberClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 17, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cost_dashboard, 'datetime', NovemberClock)
+    client, sessions, account = cost_http
+    enable_cost(client, account)
+    for month in ('2025-10', '2026-09', '2026-10'):
+        assert run_job(client, sessions, account, f'overview-{month}', month=month)['status'] == 'succeeded'
+
+    base = f"/admin/api/tencent/accounts/{account['id']}/cost-dashboard"
+    response = client.get(base + '?start_month=2026-10&end_month=2026-10&view=overview')
+    assert response.status_code == 200, response.text
+    data = response.json()['data']
+    metrics = data['metrics']
+    assert metrics['year']['total'] == '24.00000000'
+    assert metrics['year']['monthly_average'] == '12.00000000'
+    assert metrics['year']['yoy']['value'] is None
+    assert metrics['last_month']['total'] == '12.00000000'
+    assert metrics['last_month']['daily_average'] == '0.38709677'
+    assert metrics['last_month']['daily_average_mom']['value'] == '-3.225806'
+    assert metrics['current_month']['total'] is None
+    assert metrics['current_month']['missing_days'] == 16
+    assert metrics['product_count']['count'] == 2
+    assert metrics['product_count']['yoy']['value'] == '0.000000'
+    assert len(data['months']) == 1
+    assert {product['comparisons']['2026-10']['mom']['value'] for product in data['products']} == {'0.000000'}
+
+
+def test_january_indicators_use_last_december_and_its_year_ago_comparison(cost_http, monkeypatch):
+    from app.tencent import cost_dashboard
+
+    class JanuaryClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 17, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cost_dashboard, 'datetime', JanuaryClock)
+    client, sessions, account = cost_http
+    enable_cost(client, account)
+    for month in ('2024-12', '2025-12'):
+        assert run_job(client, sessions, account, f'january-{month}', month=month)['status'] == 'succeeded'
+    base = f"/admin/api/tencent/accounts/{account['id']}/cost-dashboard"
+    response = client.get(base + '?start_month=2026-01&end_month=2026-01&view=overview')
+    assert response.status_code == 200, response.text
+    metrics = response.json()['data']['metrics']
+    assert metrics['year']['total'] is None
+    assert metrics['last_month']['yoy']['value'] == '0.000000'
+    assert metrics['product_count']['yoy']['value'] == '0.000000'
+
+
 def test_single_month_with_varying_filter_options_reconciles_dashboard_and_csv(cost_http):
     client, sessions, account = cost_http
     enable_cost(client, account)

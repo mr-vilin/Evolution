@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Form, Modal, Pagination, Radio, Select, Space, Switch, theme } from 'antd';
+import { Alert, App, Button, Card, DatePicker, Form, Modal, Select, Space, Switch, theme } from 'antd';
 import type { TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
-import { ReloadOutlined, SwapOutlined } from '@ant-design/icons';
+import { ReloadOutlined } from '@ant-design/icons';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
 import { TencentCostTableCard } from '../components/TencentCostTableCard';
 import { CopyValue } from '../components/CopyValue';
-import { TableActionButton } from '../components/TableActionButton';
+import { TencentCostCoverage } from '../components/TencentCostCoverage';
+import { tencentCostAccountLabel, useTencentCostAccount } from '../components/useTencentCostAccount';
 import { TencentTime } from '../components/tencentPresentation';
 import { TencentCostJobDetail, costExecutionStatuses, collectionResult, costStatusTag, costTaskTypes, type CostJob } from '../components/TencentCostJobDetail';
 import { query, request } from '../services/http';
@@ -16,8 +17,6 @@ import type { TencentAccount } from './TencentAccountsPage';
 
 interface CostConfig { revision:number; is_enabled:boolean; reconcile_day:number; latest_eligible_month:string }
 type ConfigChange = { field: 'enabled'; value: boolean } | { field: 'day'; value: number };
-const ACCOUNT_PAGE_SIZE = 5;
-const accountLabel = (account: TencentAccount) => `${account.alias}（${account.uin}）${account.is_enabled ? '' : ' · 已停用'}`;
 const types = costTaskTypes;
 const options = (values:Record<string,string>) => Object.entries(values).map(([value,label])=>({value,label}));
 
@@ -112,9 +111,9 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
         void (configChange.field === 'enabled' ? save(configChange.value,current.reconcile_day) : save(current.is_enabled,configChange.value));
       }}>
       {configChange?.field === 'enabled' ? (
-        configChange.value ? <p>确认开启 {accountLabel(account)} 的自动采集？系统将按计划采集费用，并补排符合条件的任务。</p>
-          : <p>确认关闭 {accountLabel(account)} 的自动采集？已排队或等待重试的自动任务将停止，正在执行的一次可继续完成，手工采集仍可使用。</p>
-      ) : configChange && current && <p>确认将 {accountLabel(account)} 的每月对账日从 {current.reconcile_day} 日改为 {configChange.value} 日？已生成的核对任务沿用原计划，后续按新日期安排。</p>}
+        configChange.value ? <p>确认开启 {tencentCostAccountLabel(account)} 的自动采集？系统将按计划采集费用，并补排符合条件的任务。</p>
+          : <p>确认关闭 {tencentCostAccountLabel(account)} 的自动采集？已排队或等待重试的自动任务将停止，正在执行的一次可继续完成，手工采集仍可使用。</p>
+      ) : configChange && current && <p>确认将 {tencentCostAccountLabel(account)} 的每月对账日从 {current.reconcile_day} 日改为 {configChange.value} 日？已生成的核对任务沿用原计划，后续按新日期安排。</p>}
     </Modal>
     <TencentCostTableCard<CostJob> atPageEnd title="采集任务" rowKey="id" columns={columns}
       loading={jobs.loading} dataSource={jobs.data ?? []} scroll={{x:1000}}
@@ -153,40 +152,15 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
 }
 
 export function TencentCostPage() {
-  const accounts = useResource<TencentAccount[]>('/admin/api/tencent/accounts');
-  const [selected, setSelected] = useState<string | null>(null);
-  const [switchOpen, setSwitchOpen] = useState(false);
-  const [draftAccount, setDraftAccount] = useState<string | null>(null);
-  const [accountPage, setAccountPage] = useState(1);
-  const rows = accounts.data ?? [];
-  const account = rows.find(item => item.id === selected) ?? rows[0];
-  const currentPage = Math.min(accountPage, Math.max(1, Math.ceil(rows.length / ACCOUNT_PAGE_SIZE)));
+  const {accounts, account, subTitle, modal} = useTencentCostAccount();
   const accountsUnavailable = accounts.loading || accounts.error || !account;
-  return <PageHeader className="tencent-cost-page" area="腾讯云管理" title="数据采集" subTitle={!accountsUnavailable && (
-    <span className="tencent-cost-account-heading">
-      <span className="tencent-cost-account-name" title={accountLabel(account)}>账号：{accountLabel(account)}</span>
-      <TableActionButton tooltip="切换账号" aria-label="切换账号" icon={<SwapOutlined />} size="small" onClick={()=>{
-        setDraftAccount(account.id);
-        setAccountPage(Math.floor(rows.findIndex(item=>item.id===account.id) / ACCOUNT_PAGE_SIZE)+1);
-        setSwitchOpen(true);
-      }} />
-    </span>
-  )}>
+  return <PageHeader className="tencent-cost-page" area="腾讯云管理" title="数据采集" subTitle={!accountsUnavailable && subTitle}>
     <Space orientation="vertical" size={24} style={{width:'100%'}}>
       {accountsUnavailable && <Card><ResourceState {...accounts} empty={!account}>{null}</ResourceState></Card>}
-      {account && <CostAccountPanel key={account.id} account={account} />}
+      {account && !accountsUnavailable && <CostAccountPanel key={account.id} account={account} />}
+      {account && !accountsUnavailable && <TencentCostCoverage key={`coverage-${account.id}`} accountId={account.id} />}
     </Space>
-    <Modal centered title="切换腾讯云账号" open={switchOpen} okText="确定" cancelText="取消"
-      onCancel={()=>setSwitchOpen(false)} okButtonProps={{disabled:!rows.some(item=>item.id===draftAccount)}}
-      onOk={()=>{setSelected(draftAccount);setSwitchOpen(false);}}>
-      <Radio.Group aria-label="腾讯云账号" value={draftAccount} onChange={event=>setDraftAccount(event.target.value)} style={{width:'100%'}}>
-        <Space orientation="vertical" size={16} style={{width:'100%'}}>
-          {rows.slice((currentPage-1)*ACCOUNT_PAGE_SIZE,currentPage*ACCOUNT_PAGE_SIZE).map(item=><Radio key={item.id} value={item.id}>{accountLabel(item)}</Radio>)}
-        </Space>
-      </Radio.Group>
-      {rows.length > ACCOUNT_PAGE_SIZE && <Pagination current={currentPage} pageSize={ACCOUNT_PAGE_SIZE} total={rows.length} showSizeChanger={false}
-        onChange={setAccountPage} align="end" style={{marginTop:24}} />}
-    </Modal>
+    {modal}
   </PageHeader>;
 }
 export default TencentCostPage;

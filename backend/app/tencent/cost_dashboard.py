@@ -2,15 +2,16 @@
 from datetime import datetime, timezone, timedelta
 import csv
 import io
-from decimal import Decimal, localcontext
-from typing import Annotated
+from decimal import ROUND_DOWN, Decimal, localcontext
+from typing import Annotated, Literal
+from calendar import monthrange
 from types import SimpleNamespace
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.dependencies import get_runtime
 from app.persistence.models import TencentAccount, TencentCostItem, TencentCostPeriod, TencentSyncJob, TencentSyncConfig
@@ -32,6 +33,11 @@ class DashboardQuery(BaseModel):
     currency: str = Field(default='CNY', pattern=r'^[A-Z]{3}$')
 
 
+class DashboardViewQuery(DashboardQuery):
+    view: Literal['details', 'overview', 'coverage'] = Field(
+        default='details', description='兼容明细、费用概览（含指标）、仅账月覆盖')
+
+
 def shifted_month(month, delta):
     year, number = map(int, month.split('-'))
     offset = year * 12 + number - 1 + delta
@@ -50,7 +56,93 @@ def money(value):
     return format(value, '.8f')
 
 
-def read_dashboard(db, account_id, params, *, now=None):
+def percentage(value, baseline, reason=None):
+    if reason or value is None or baseline is None:
+        return {'value': None, 'reason': reason or 'incomplete_coverage'}
+    if baseline == 0:
+        return {'value': None, 'reason': 'zero_denominator'}
+    change = (Decimal(value) - Decimal(baseline)) / abs(Decimal(baseline)) * 100
+    return {'value': format(change, '.6f'), 'reason': None}
+
+
+def dashboard_metrics(current, periods, product_amounts, unidentified_months, complete, compare_reason):
+    this_month = current.strftime('%Y-%m')
+    last_month = shifted_month(this_month, -1)
+    year_months = month_list(current.strftime('%Y-01'), this_month)
+
+    def total(month, *, complete_only=False):
+        period = periods.get(month)
+        if period and (not complete_only or complete(period)):
+            return period.total
+        return None
+
+    def monthly_bill_total(month):
+        period = periods.get(month)
+        if period and period.granularity == 'month':
+            return total(month, complete_only=True)
+        return None
+
+    def daily_average(month):
+        value = monthly_bill_total(month)
+        if value is None:
+            return None
+        year, number = map(int, month.split('-'))
+        return value / monthrange(year, number)[1]
+
+    def product_count(month):
+        if monthly_bill_total(month) is None:
+            return None
+        return sum(value != 0 for value in product_amounts.get(month, {}).values())
+
+    def compare(month, offset, metric):
+        target = shifted_month(month, offset)
+        return percentage(metric(month), metric(target), compare_reason(month, target))
+
+    def display(value):
+        return money(value) if value is not None else None
+
+    def display_average(value):
+        return display(value.quantize(Decimal('.00000001'), rounding=ROUND_DOWN)) if value is not None else None
+
+    annual_values = [value for month in year_months if (value := total(month)) is not None]
+    complete_months = [value for month in year_months[:-1]
+        if (value := total(month, complete_only=True)) is not None]
+    elapsed_months = year_months[:-1]
+    compared_months = [shifted_month(month, -12) for month in elapsed_months]
+    year_reason = next((reason for month, target in zip(elapsed_months, compared_months)
+        if (reason := compare_reason(month, target))), None)
+    annual_change = percentage(
+        sum(complete_months),
+        sum(total(month, complete_only=True) for month in compared_months) if elapsed_months and not year_reason else None,
+        year_reason,
+    )
+
+    current_period = periods.get(this_month)
+    current_total = total(this_month)
+    covered_dates = getattr(current_period, 'covered_dates', [])
+    covered_days = len(covered_dates)
+    missing_days = current.day - 1 - sum(day < current.date().isoformat() for day in covered_dates)
+    current_average = current_total / covered_days if covered_days else None
+    return {
+        'year': {'total': display(sum(annual_values)) if annual_values else None,
+            'monthly_average': display_average(sum(complete_months) / len(complete_months)) if complete_months else None,
+            'yoy': annual_change},
+        'last_month': {'total': display(monthly_bill_total(last_month)),
+            'daily_average': display_average(daily_average(last_month)),
+            'mom': compare(last_month, -1, monthly_bill_total), 'yoy': compare(last_month, -12, monthly_bill_total),
+            'daily_average_mom': compare(last_month, -1, daily_average)},
+        'current_month': {'total': display(current_total), 'daily_average': display_average(current_average),
+            'covered_through': getattr(current_period, 'covered_through', None),
+            'covered_days': covered_days, 'missing_days': missing_days,
+            'daily_average_mom': percentage(current_average, daily_average(last_month),
+                compare_reason(this_month, last_month, allow_current_partial=True))},
+        'product_count': {'count': product_count(last_month),
+            'has_unidentified': last_month in unidentified_months,
+            'mom': compare(last_month, -1, product_count), 'yoy': compare(last_month, -12, product_count)},
+    }
+
+
+def read_dashboard(db, account_id, params, *, now=None, view='details'):
     """读取已提交财务当前值；组织世代只约束在途资格，不使成功账期失效。"""
     instant=now or datetime.now(timezone.utc)
     current = (instant.replace(tzinfo=timezone.utc) if instant.tzinfo is None else instant).astimezone(ZoneInfo('Asia/Shanghai'))
@@ -63,29 +155,41 @@ def read_dashboard(db, account_id, params, *, now=None):
     if account is None:
         raise TencentError('TENCENT_ACCOUNT_NOT_FOUND', '腾讯云账号不存在', 404)
     selected_months = month_list(params.start_month, params.end_month)
-    # 额外读取同比/环比对照月，仍在同一REPEATABLE READ事务内。
+    # 所选区间及当前指标的对照期共用同一一致读，避免跨请求拼接费用快照。
+    spans = [(shifted_month(params.start_month, -12), params.end_month)]
+    if view == 'overview':
+        first_metric_month = min(f'{current.year - 1}-01', shifted_month(this_month, -13))
+        spans.append((first_metric_month, this_month))
+
+    def lookup_month(column):
+        return or_(*(column.between(start, end) for start, end in spans))
+
     periods = db.scalars(select(TencentCostPeriod).where(
         TencentCostPeriod.account_id == account_id,
         TencentCostPeriod.currency == params.currency,
-        TencentCostPeriod.month >= shifted_month(params.start_month, -12),
-        TencentCostPeriod.month <= params.end_month,
+        lookup_month(TencentCostPeriod.month),
     ).order_by(TencentCostPeriod.month, TencentCostPeriod.id)).all()
     # 原始日/月记录唯一保存；月总计只在当前一致读内聚合。
     by_month=defaultdict(list)
     for row in periods:by_month[row.month].append(row)
     period_by_month={}
-    items = db.execute(select(TencentCostItem).join(TencentCostPeriod,
-        TencentCostPeriod.id == TencentCostItem.period_id).where(
-        TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == params.currency,
-        TencentCostPeriod.month >= params.start_month, TencentCostPeriod.month <= params.end_month,
-    ).order_by(TencentCostPeriod.month, TencentCostItem.row_no)).scalars().all()
+    items = []
+    if view != 'coverage':
+        item_months = lookup_month(TencentCostPeriod.month) if view == 'overview' else (
+            TencentCostPeriod.month.between(params.start_month, params.end_month))
+        items = db.scalars(select(TencentCostItem).join(TencentCostPeriod,
+            TencentCostPeriod.id == TencentCostItem.period_id).where(
+            TencentCostPeriod.account_id == account_id,
+            TencentCostPeriod.currency == params.currency,
+            item_months,
+        ).order_by(TencentCostPeriod.month, TencentCostItem.row_no)).all()
     # 最新受理/执行状态不从last_success_month推导，不把局部成功当连续覆盖。
     config = db.scalar(select(TencentSyncConfig).where(TencentSyncConfig.account_id == account_id,
         TencentSyncConfig.business == 'cost'))
     config_id = config.id if config else None
     jobs = db.scalars(select(TencentSyncJob).where(TencentSyncJob.config_id == config_id,
-        TencentSyncJob.kind=='period', TencentSyncJob.month >= shifted_month(params.start_month,-12),
-        TencentSyncJob.month <= params.end_month,TencentSyncJob.snapshot['currency'].as_string()==params.currency)
+        TencentSyncJob.kind=='period', lookup_month(TencentSyncJob.month),
+        TencentSyncJob.snapshot['currency'].as_string()==params.currency)
         .order_by(TencentSyncJob.id)).all()
     latest_display={row.month:row for row in jobs}
     # 资格栅栏只隔离新执行，任务/尝试失败仍展示，不降级已提交费用；源采集失败维持原语义。
@@ -135,25 +239,34 @@ def read_dashboard(db, account_id, params, *, now=None):
             and period.coverage.get('bill_type') == '1' and period.coverage.get('fee_type') == 'cost'
             and period.coverage.get('dimensions') == 'business')
 
-    def comparison(period, target):
+    def compare_reason(month, target, *, allow_current_partial=False):
+        period = period_by_month.get(month)
         other = period_by_month.get(target)
-        if not complete(period) or not complete(other):
-            return {'value': None, 'reason': 'incomplete_coverage'}
-        for value in (period, other):
+        if not period or not complete(other) or (not allow_current_partial and not complete(period)):
+            return 'incomplete_coverage'
+        for value in (other,) if allow_current_partial else (period, other):
             latest = last_job.get(value.month)
             if latest:
-                return {'value': None, 'reason': 'latest_collection_failed'
-                    if latest.status in {'failed', 'blocked', 'isolated'} else 'latest_collection_pending'}
+                return ('latest_collection_failed' if latest.status in {'failed', 'blocked', 'isolated'}
+                    else 'latest_collection_pending')
         keys = ('bill_type', 'fee_type', 'dimensions', 'currency_source')
         if any(period.coverage.get(key) != other.coverage.get(key) for key in keys):
-            return {'value': None, 'reason': 'incomparable_basis'}
-        if other.total == 0:
-            return {'value': None, 'reason': 'zero_denominator'}
-        return {'value': format(((period.total-other.total)/abs(other.total)*100).quantize(Decimal('.000001')), 'f'), 'reason': None}
+            return 'incomparable_basis'
+        return None
+
+    def comparison(month, target):
+        reason = compare_reason(month, target)
+        if reason:
+            return percentage(None, None, reason)
+        return percentage(period_by_month[month].total, period_by_month[target].total)
 
     months = []
     products = {}
-    selected_periods = {row.id: row for row in periods if row.month in selected_months}
+    all_periods = {row.id: row for row in periods}
+    selected_periods = {key: row for key, row in all_periods.items()
+        if params.start_month <= row.month <= params.end_month}
+    product_amounts = defaultdict(dict)
+    unidentified_months = set()
     with localcontext() as ctx:
         ctx.prec = 64
         for month in selected_months:
@@ -180,10 +293,19 @@ def read_dashboard(db, account_id, params, *, now=None):
                 'due_date': due, 'latest_success_at': utc_datetime(period.update_time) if period else None,
                 'latest_job_id': str(period.latest_job_id) if period else None,
                 'latest_task_status': (job or latest_display.get(month)).status if job or month in latest_display else None, 'error_code': (job or latest_display.get(month)).error_code if job or month in latest_display else None,
-                'mom': comparison(period, shifted_month(month, -1)), 'yoy': comparison(period, shifted_month(month, -12))})
+                'mom': comparison(month, shifted_month(month, -1)), 'yoy': comparison(month, shifted_month(month, -12))})
         for item in items:
-            period = selected_periods[item.period_id]
-            key = 'code:' + item.business_code if item.mapping_status == 'mapped' and item.business_code else f'period:{period.id}:row:{item.row_no}'
+            period = all_periods[item.period_id]
+            mapped = item.mapping_status == 'mapped' and item.business_code
+            if view == 'overview':
+                if mapped:
+                    amounts = product_amounts[period.month]
+                    amounts[item.business_code] = amounts.get(item.business_code, Decimal(0)) + item.amount
+                elif item.amount:
+                    unidentified_months.add(period.month)
+            if item.period_id not in selected_periods:
+                continue
+            key = 'code:' + item.business_code if mapped else f'period:{period.id}:row:{item.row_no}'
             row = products.setdefault(key, {'key': key, 'source_name': item.source_name,
                 'business_code': item.business_code, 'mapping_status': item.mapping_status, 'amounts': {}, 'total': Decimal(0)})
             row['source_name'] = item.source_name
@@ -195,22 +317,36 @@ def read_dashboard(db, account_id, params, *, now=None):
             row['amounts'] = {month: money(row['amounts'].get(month, Decimal(0)))
                 if month in row['amounts'] or (row['mapping_status'] == 'mapped' and complete(period_by_month.get(month)))
                 else None for month in selected_months}
+            if view == 'overview' and row['mapping_status'] == 'mapped' and row['business_code']:
+                code = row['business_code']
+                row['comparisons'] = {}
+                for month, amount in row['amounts'].items():
+                    if amount is None or Decimal(amount) == 0:
+                        continue
+                    row['comparisons'][month] = {
+                        label: percentage(product_amounts.get(month, {}).get(code, Decimal(0)),
+                            product_amounts.get(target, {}).get(code, Decimal(0)), compare_reason(month, target))
+                        for label, offset in (('mom', -1), ('yoy', -12))
+                        for target in [shifted_month(month, offset)]
+                    }
         total = sum((row.total for row in selected_periods.values()), Decimal(0))
+        extra = {'metrics': dashboard_metrics(current, period_by_month, product_amounts, unidentified_months,
+            complete, compare_reason)} if view == 'overview' else {}
     all_complete = all(row['status'] == 'complete' for row in months)
     return {'account': {'id': str(account.id), 'uin': account.uin, 'alias': account.alias},
         'start_month': params.start_month, 'end_month': params.end_month, 'currency': params.currency, 'unit': 'yuan',
         'basis': {'bill_type': '1', 'fee_type': 'cost', 'dimensions': 'business'},
         'known_total': money(total), 'complete_total': money(total) if all_complete else None,
-        'coverage_complete': all_complete, 'months': months, 'products': list(products.values())}
+        'coverage_complete': all_complete, 'months': months, 'products': list(products.values()), **extra}
 
 
 @router.get('/accounts/{account_id}/cost-dashboard', operation_id='tencent_cost_dashboard_get')
-def get_dashboard(account_id: int, params: Annotated[DashboardQuery, Query()], request: Request,
+def get_dashboard(account_id: int, params: Annotated[DashboardViewQuery, Query()], request: Request,
     identity=Depends(require_action('tencent.cost.read')), runtime=Depends(get_runtime)):
     with runtime.sessions.begin() as db:
         require_dataset(db, lock=True)
         require_actor(db, identity)
-        data = read_dashboard(db, account_id, params)
+        data = read_dashboard(db, account_id, params, view=params.view)
         request.state.tencent_target = data['account']['uin']
     return {'data': data, 'meta': {}}
 
