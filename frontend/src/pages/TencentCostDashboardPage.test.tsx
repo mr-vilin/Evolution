@@ -149,25 +149,30 @@ it('按月聚合所选小额产品，柱形图悬浮信息分行且表格环比�
   expect(chart.getByText('¥15.67')).toBeVisible();
 });
 
-it('明细区分缺口和未来账月，独立年度切换时使用自己的查询范围', async () => {
+it('明细展示未核对的整月费用并区分缺口和未来账月，独立年度拥有自己的查询范围', async () => {
   const paths: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path:string) => {
     paths.push(path);
     return new Response(JSON.stringify({data:path.endsWith('/accounts')
       ? [{id:'1',alias:'主账号',uin:'10001',is_enabled:true}]
-      : path.includes('start_month=2025-01') ? {...data,months:[]} : data,meta:{}}));
+      : path.includes('start_month=2025-01') ? {...data,months:[]} : {
+        ...data, months:data.months.map(month => month.month === '2026-09'
+          ? {...month, status:'complete', reconciliation_status:'collected'} : month),
+      },meta:{}}));
   }));
   render(<App><TencentCostDashboardPage /></App>);
   const table = within((await screen.findByText('全部产品月度费用')).closest<HTMLElement>('.ant-card')!);
   const columnTitle = {selector:'.ant-table-column-title'};
-  expect((await table.findAllByText('2026-09（有缺口）', columnTitle)).some(header => header.getAttribute('aria-hidden') !== 'true')).toBe(true);
+  expect((await table.findAllByText('2026-09（已采集）', columnTitle)).some(header => header.getAttribute('aria-hidden') !== 'true')).toBe(true);
+  expect(table.getAllByText('2026-10（有缺口）', columnTitle).length).toBeGreaterThan(0);
   expect(table.getAllByText('2026-11（未统计）', columnTitle).length).toBeGreaterThan(0);
   const row = (await table.findByText('产品0')).closest('tr')!;
   const cells = within(row).getAllByRole('cell');
   expect(cells[8]).toHaveTextContent('¥0.00-');
   expect(within(cells[8]).getByText('-')).toHaveClass('ant-tag');
-  expect(cells[9]).toHaveTextContent('¥0.00');
-  expect(cells[9].querySelector('.ant-tag')).toBeNull();
+  expect(cells[9]).toHaveTextContent('¥1.02-');
+  expect(cells[10]).toHaveTextContent('¥0.00');
+  expect(cells[10].querySelector('.ant-tag')).toBeNull();
   expect(cells[11].querySelector('.ant-tag')).toBeNull();
   fireEvent.click(table.getByText('年度'));
   fireEvent.mouseDown(table.getByRole('combobox',{name:'产品明细年度'}));

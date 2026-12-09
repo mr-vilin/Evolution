@@ -92,22 +92,22 @@ function DashboardPanel({account}: {account:TencentAccount}) {
   const currentMonth = current.format('YYYY-MM');
   const tableMonths = detailData ? detailMonths.map(month => {
     const bill = bills.get(month);
-    const reconciled = bill?.status === 'complete' && bill.coverage_complete &&
-      (bill.reconciliation_status === undefined || bill.reconciliation_status === 'reconciled');
-    return {month, suffix:month > currentMonth ? '（未统计）' : reconciled ? '' : '（有缺口）'};
+    const complete = month <= currentMonth && Boolean(bill?.coverage_complete && bill.source_granularity !== 'day');
+    return {month, complete, suffix:month > currentMonth ? '（未统计）' :
+      !complete ? '（有缺口）' : bill?.reconciliation_status === 'collected' ? '（已采集）' : ''};
   }) : [];
   const sort = useTencentSort<CostProduct>({total:row => decimalValue(row.total),
-    ...Object.fromEntries(tableMonths.map(({month, suffix}) =>
-      [month, (row:CostProduct) => suffix ? 0n : decimalValue(row.amounts[month])])),
+    ...Object.fromEntries(tableMonths.map(({month, complete}) =>
+      [month, (row:CostProduct) => complete ? decimalValue(row.amounts[month]) : 0n])),
   }, () => setPage(1));
   const rows = sort.rows((detailData?.products ?? []).filter(row =>
     row.source_name.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
   const columns: TableColumnsType<CostProduct> = [
     {key:'name', title:'产品名称', dataIndex:'source_name', fixed:'left', width:200, ellipsis:true},
-    ...tableMonths.map(({month, suffix}) => ({key:month, ...sort.column(month), title:month + suffix, width:184, align:'right' as const,
+    ...tableMonths.map(({month, suffix, complete}) => ({key:month, ...sort.column(month), title:month + suffix, width:184, align:'right' as const,
       render:(_:unknown, row:CostProduct) => <div className="tencent-cost-table-cell">
-        <span>{costAmount(suffix ? 0n : row.amounts[month], currency)}</span>
-        {!suffix && <TencentCostChangeTag value={row.comparisons?.[month]?.mom} />}
+        <span>{costAmount(complete ? row.amounts[month] : 0n, currency)}</span>
+        {complete && <TencentCostChangeTag value={row.comparisons?.[month]?.mom} />}
       </div>})),
     {key:'total', ...sort.column('total'), title:'已采集小计（元）', dataIndex:'total', align:'right', width:180,
       render:value => costAmount(value, currency)},

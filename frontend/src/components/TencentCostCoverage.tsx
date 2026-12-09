@@ -1,29 +1,74 @@
-import { useState } from 'react';
-import { Button, Space, Tag } from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Card, Space, Table, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import type { TableColumnsType } from 'antd';
 import { ResourceState } from './ResourceState';
-import { TencentCostTableCard } from './TencentCostTableCard';
 import { TencentCostMonthRange, type CostMonthRange } from './TencentCostMonthRange';
 import { decimalValue, TencentTime, tencentTimeStyle, timeValue, useTencentSort } from './tencentPresentation';
-import { costChangeReasons, costStatuses, currentCostMonth, type Change, type CostDashboard, type CostMonth } from './tencentCostDashboard';
-import { query } from '../services/http';
+import { costAmount, costChangeReasons, costStatuses, currentCostMonth, type Change, type CostDashboard, type CostMonth } from './tencentCostDashboard';
+import { TencentCostCalendar } from './TencentCostCalendar';
+import type { CostJob } from './TencentCostJobDetail';
+import { query, request } from '../services/http';
 import { useResource } from '../services/useResource';
 
 function change(value: Change) {
-  return value.value === null ? <span title={costChangeReasons[value.reason ?? ''] ?? '暂不可比'}>-</span> : `${value.value}%`;
+  if (value.value === null) return <Tag title={costChangeReasons[value.reason ?? ''] ?? '暂不可比'}>-</Tag>;
+  const rate = Number(value.value);
+  const percent = Math.abs(rate).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+  return <Tag color={rate > 0 ? 'success' : rate < 0 ? 'error' : 'default'}>
+    {rate > 0 ? '↑ ' : rate < 0 ? '↓ ' : ''}{percent}%
+  </Tag>;
 }
 
-export function TencentCostCoverage({accountId}: {accountId:string}) {
+export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jobsRevision, onJob}: {
+  accountId:string; latestEligibleMonth?:string; canEdit:boolean; jobsRevision:string; onJob:(id:string)=>void;
+}) {
   const current = currentCostMonth();
-  const [range, setRange] = useState<CostMonthRange>(() => [current.subtract(5, 'month'), current]);
+  const [range, setRange] = useState<CostMonthRange>(() => [current.startOf('year'), current.month(11)]);
+  const [calendar, setCalendar] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const keys = useRef(new Map<string,string>());
   const [start, end] = range.map(month => month.format('YYYY-MM'));
-  const result = useResource<CostDashboard>(`/admin/api/tencent/accounts/${accountId}/cost-dashboard` +
-    query({start_month:start, end_month:end, currency:'CNY', view:'coverage'}));
+  const currentMonth = current.format('YYYY-MM');
+  const base = `/admin/api/tencent/accounts/${accountId}`;
+  const result = useResource<CostDashboard>(start <= currentMonth ? base + '/cost-dashboard' +
+    query({start_month:start, end_month:end > currentMonth ? currentMonth : end, currency:'CNY', view:'coverage'}) : null, true);
+  const lastRevision = useRef(jobsRevision);
+  useEffect(() => {
+    if (lastRevision.current !== jobsRevision) {
+      lastRevision.current = jobsRevision;
+      result.reload();
+    }
+  }, [jobsRevision, result.reload]);
+  const rows = [...(result.data?.months ?? [])];
+  for (let month = current.add(1, 'month'); month.format('YYYY-MM') <= end; month = month.add(1, 'month')) {
+    const value = month.format('YYYY-MM');
+    if (value < start) continue;
+    rows.push({month:value, total:null, status:'future', coverage_complete:false, due_date:'',
+      latest_success_at:null, mom:{value:null, reason:null}, yoy:{value:null, reason:null}});
+  }
   const sort = useTencentSort<CostMonth>({
     total: row => decimalValue(row.total), mom: row => decimalValue(row.mom.value), yoy: row => decimalValue(row.yoy.value),
-    due: row => timeValue(row.due_date + 'T00:00:00+08:00'), success: row => timeValue(row.latest_success_at),
+    due: row => timeValue(row.due_date ? row.due_date + 'T00:00:00+08:00' : null), success: row => timeValue(row.latest_success_at),
   });
+  async function reconcile(month:string) {
+    if (busy) return;
+    const key = keys.current.get(month) ?? crypto.randomUUID();
+    keys.current.set(month, key);
+    setBusy(month);
+    setError('');
+    try {
+      const result = await request<CostJob>(base + '/collection-reconciliations', {
+        method:'POST', body:{month, idempotency_key:key}});
+      keys.current.delete(month);
+      onJob(result.data.id);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '核对任务提交失败');
+    } finally {
+      setBusy(null);
+    }
+  }
   const columns: TableColumnsType<CostMonth> = [
     {key:'month', title:'账月', dataIndex:'month', fixed:'left', width:120},
     {key:'reconciliation', title:'核对状态', width:120, render:(_, row) => {
@@ -32,28 +77,39 @@ export function TencentCostCoverage({accountId}: {accountId:string}) {
         {row.reconciliation_status === 'reconciled' ? '已核对' : row.reconciliation_status === 'collected' ? '已采集' : '待核对'}
       </Tag>;
     }},
-    {key:'total', ...sort.column('total'), title:'费用（元）', dataIndex:'total', width:180, align:'right', render:value => value ?? '-'},
+    {key:'total', ...sort.column('total'), title:'费用（元）', dataIndex:'total', width:148, align:'right',
+      render:value => costAmount(value, 'CNY').replace('¥', '')},
     {key:'status', title:'覆盖状态', width:280, render:(_, row) => <Space orientation="vertical" size={4}>
-      <Tag color={row.status === 'complete' ? 'success' : row.status.includes('failed') ? 'error' : 'warning'}>
-        {costStatuses[row.status] ?? '待复核'}
+      <Tag color={row.status === 'complete' ? 'success' : row.status === 'future' ? 'default' : row.status.includes('failed') ? 'error' : 'warning'}>
+        {row.status === 'future' ? '未统计' : costStatuses[row.status] ?? '待复核'}
       </Tag>
-      {row.source_granularity === 'day' &&
-        <span style={tencentTimeStyle}>原始日费用，累计至 {row.covered_through ?? '-'}，缺 {row.missing_dates?.length ?? 0} 日</span>}
+      {row.source_granularity === 'day' && row.covered_through && !row.coverage_complete &&
+        <span style={tencentTimeStyle}>截至 {row.covered_through}{row.missing_dates?.length ? `（缺${row.missing_dates.length}天）` : ''}</span>}
     </Space>},
     {key:'mom', ...sort.column('mom'), title:'环比', dataIndex:'mom', width:128, render:change},
     {key:'yoy', ...sort.column('yoy'), title:'同比', dataIndex:'yoy', width:128, render:change},
     {key:'due', ...sort.column('due'), title:'开放采集日', dataIndex:'due_date', width:144,
-      render:value => <span style={tencentTimeStyle}>{value ?? '-'}</span>},
+      render:value => <span style={tencentTimeStyle}>{value || '-'}</span>},
     {key:'success', ...sort.column('success'), title:'最近成功', dataIndex:'latest_success_at', width:184,
       render:value => <TencentTime value={value} />},
+    {key:'actions', title:'操作', fixed:'right', width:170, render:(_,row) => row.status === 'future' ? '-' : <Space wrap>
+      {canEdit && row.reconciliation_status === 'collected' && row.coverage_complete && latestEligibleMonth && row.month <= latestEligibleMonth &&
+        <Button type="link" size="small" loading={busy === row.month} disabled={Boolean(busy && busy !== row.month)}
+          onClick={() => void reconcile(row.month)}>核对</Button>}
+      <Button type="link" size="small" onClick={() => setCalendar(row.month)}>查看详情</Button>
+    </Space>},
   ];
-  return <TencentCostTableCard<CostMonth> title="账月覆盖与比较" rowKey="month" columns={columns}
-    dataSource={sort.rows(result.data?.months ?? [])} loading={result.loading} onChange={sort.onChange}
-    pagination={false} scroll={{x:1284}}>
-    <Space wrap style={{marginBottom:16}}>
-      <TencentCostMonthRange value={range} onChange={setRange} max={current} />
+  return <>
+    <Card className="tencent-cost-coverage" title="账月覆盖与比较" extra={<Space wrap>
+      <TencentCostMonthRange value={range} onChange={setRange} max={current.month(11)} />
       <Button icon={<ReloadOutlined />} aria-label="刷新账月覆盖" onClick={result.reload}>刷新</Button>
-    </Space>
-    {result.error && <ResourceState {...result}>{null}</ResourceState>}
-  </TencentCostTableCard>;
+    </Space>}>
+      {error && <Alert type="error" showIcon title={error} />}
+      {result.error && <ResourceState {...result}>{null}</ResourceState>}
+      <Table<CostMonth> rowKey="month" columns={columns} dataSource={sort.rows(rows)} loading={result.loading}
+        onChange={sort.onChange} pagination={false} scroll={{x:1400}} />
+    </Card>
+    {calendar && <TencentCostCalendar key={calendar} base={base} month={calendar} canEdit={canEdit}
+      onClose={() => setCalendar(null)} onJob={id => {setCalendar(null); onJob(id);}} />}
+  </>;
 }

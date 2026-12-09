@@ -1,0 +1,107 @@
+"""按日费用日历。核对账单的金额与日费用回执分别读取。"""
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation, localcontext
+
+from sqlalchemy import select
+
+from app.persistence.models import TencentCostPeriod, TencentSyncAttempt, TencentSyncJob
+from .cost_history import window
+from .cost_scheduler import shanghai, shifted
+from .errors import TencentError
+
+
+def calendar_month(month, now):
+    current = shanghai(now).date()
+    if not '1970-01' <= month <= current.strftime('%Y-%m'):
+        raise TencentError('TENCENT_COST_RANGE_INVALID', '请选择当前月或更早的账月', 422)
+    start = date.fromisoformat(month + '-01')
+    end = date.fromisoformat(shifted(month, 1) + '-01')
+    return start, end, current
+
+
+def complete_basis(coverage):
+    return (coverage.get('status') == 'complete' and coverage.get('bill_type') == '1'
+            and coverage.get('fee_type') == 'cost' and coverage.get('dimensions') == 'business')
+
+
+def confirmed_day(coverage, day):
+    return (complete_basis(coverage) and coverage.get('period_key') == day
+            and coverage.get('granularity') == 'day' and coverage.get('timezone') == 'Asia/Shanghai'
+            and coverage.get('currency_source') == 'declared-domestic-CNY'
+            and coverage.get('begin') == day + 'T00:00:00+08:00'
+            and coverage.get('end_exclusive') == (date.fromisoformat(day) + timedelta(days=1)).isoformat() + 'T00:00:00+08:00')
+
+
+def daily_totals(db, account_id, currency, start, end):
+    first_month, last_month = start[:7], end[:7]
+    totals = {}
+    jobs = list(db.scalars(select(TencentSyncJob).where(
+        TencentSyncJob.account_id == account_id, TencentSyncJob.kind == 'period',
+        TencentSyncJob.month.between(first_month, last_month), TencentSyncJob.status == 'succeeded',
+        TencentSyncJob.snapshot['granularity'].as_string() == 'day',
+        TencentSyncJob.snapshot['currency'].as_string() == currency,
+    ).order_by(TencentSyncJob.finished_at, TencentSyncJob.id)))
+    attempts = {}
+    if jobs:
+        attempts = {str(attempt_id): job_id for attempt_id, job_id in db.execute(
+            select(TencentSyncAttempt.id, TencentSyncAttempt.job_id).where(
+                TencentSyncAttempt.job_id.in_([job.id for job in jobs]), TencentSyncAttempt.status == 'succeeded',
+            ))}
+    for job in jobs:
+        receipt = job.commit_receipt or {}
+        period = job.snapshot.get('period_key', '')
+        coverage = receipt.get('coverage') or {}
+        if (not start <= period <= end or receipt.get('period_key') != period
+                or receipt.get('granularity') != 'day' or receipt.get('currency') != currency
+                or receipt.get('job_id') != str(job.id) or attempts.get(receipt.get('attempt_id')) != job.id
+                or receipt.get('status') != 'committed' or not confirmed_day(coverage, period)
+                or receipt.get('already_available')):
+            continue
+        try:
+            amount = Decimal(receipt['total'])
+        except (KeyError, InvalidOperation, TypeError):
+            continue
+        if amount.is_finite():
+            totals[period] = (amount, 'collected' if job.task_type == 'daily_fill' else 'restored')
+    for row in db.scalars(select(TencentCostPeriod).where(
+        TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == currency,
+        TencentCostPeriod.granularity == 'day', TencentCostPeriod.period_key.between(start, end),
+    )):
+        if confirmed_day(row.coverage, row.period_key):
+            totals[row.period_key] = (row.total, 'collected')
+    return totals
+
+
+def read_calendar(db, account_id, month, now, currency='CNY'):
+    start, end, current = calendar_month(month, now)
+    last = end - timedelta(days=1)
+    previous_date = (start - timedelta(days=1)).isoformat()
+    totals = daily_totals(db, account_id, currency, previous_date, last.isoformat())
+    month_bill = db.scalar(select(TencentCostPeriod).where(
+        TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == currency,
+        TencentCostPeriod.period_key == month, TencentCostPeriod.granularity == 'month',
+    ))
+    source_start = window(now)['day_start']
+    days, missing = [], []
+    subtotal = Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec = 64
+        for index in range((end - start).days):
+            day = start + timedelta(days=index)
+            day_key = day.isoformat()
+            amount, source = totals.get(day_key, (None, None))
+            previous, _ = totals.get((day - timedelta(days=1)).isoformat(), (None, None))
+            trend = None
+            if amount is not None:
+                subtotal += amount
+                if previous not in (None, 0) and amount != previous:
+                    trend = 'up' if amount > previous else 'down'
+            elif day < current:
+                missing.append(day_key)
+            days.append({'date': day_key, 'total': None if amount is None else format(amount, '.8f'),
+                         'source': source, 'trend': trend, 'future': day >= current})
+    reconciled_total = (month_bill.total if month_bill and complete_basis(month_bill.coverage)
+                        and month_bill.coverage.get('reconciled') else None)
+    return {'month': month, 'currency': currency, 'days': days, 'missing_dates': missing,
+            'fillable_dates': [day for day in missing if day >= source_start],
+            'differs_from_reconciled': reconciled_total is not None and subtotal != reconciled_total}

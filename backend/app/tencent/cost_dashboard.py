@@ -201,6 +201,7 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
     config_id = config.id if config else None
     jobs = db.scalars(select(TencentSyncJob).where(TencentSyncJob.config_id == config_id,
         TencentSyncJob.kind=='period', lookup_month(TencentSyncJob.month),
+        or_(TencentSyncJob.task_type.is_(None), TencentSyncJob.task_type != 'daily_fill'),
         TencentSyncJob.snapshot['currency'].as_string()==params.currency)
         .order_by(TencentSyncJob.id)).all()
     latest_display={row.month:row for row in jobs}

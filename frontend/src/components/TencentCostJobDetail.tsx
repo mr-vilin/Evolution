@@ -17,6 +17,7 @@ export interface CostScopePeriod {granularity:string;period_key:string;month?:st
 export interface CostJob {
   task_type?:string; display_status?:string; started_at?:string | null; finished_at?:string | null;
   reconciliation?:Reconciliation | null;
+  missing_daily_dates?:string[];
   create_time?:string | null; first_started_at?:string | null; latest_started_at?:string | null; attempt_count?:number; executor_name?:string | null;
   latest_attempt?:Omit<CostAttempt, 'execution_input'> | null;
   requested_scope?: {scope:string;start_date?:string;end_date?:string}; requested_periods?: CostScopePeriod[]; scope_status?:string; earlier_history_unknown?:boolean; expanded?:boolean; expansion_reasons?:string[]; not_due?:Array<string|CostScopePeriod>; outside_known_source_window?:Array<string|CostScopePeriod>;
@@ -53,7 +54,9 @@ export function costJobReason(code?:string | null) {
 export function costStatusTag(status: string) {
   return <Tag color={status === 'succeeded' ? 'success' : status === 'failed' ? 'error' : status === 'partial_failed' || status === 'unknown' ? 'warning' : status === 'running' ? 'processing' : 'default'}>{costStatuses[status] ?? '未知状态'}</Tag>;
 }
-export const costTaskTypes: Record<string,string> = {daily:'每日采集',monthly:'每月核对',manual:'手工采集'};
+export const costTaskTypes: Record<string,string> = {
+  daily:'每日采集', monthly:'每月核对', manual:'手工采集', reconcile:'手工核对', daily_fill:'补采日费用',
+};
 const scopePeriodName=(period:CostScopePeriod)=>period.period_key+'（'+(period.granularity==='month'?'完整月':'单日')+'）';
 const scopeList=(periods:Array<string|CostScopePeriod>)=>periods.map(period=>typeof period==='string'?period:scopePeriodName(period)).join('、');
 const time = formatTencentTime;
@@ -82,6 +85,9 @@ function attemptResult(attempt: Pick<CostAttempt,'status'|'error_code'|'executio
 }
 
 export function collectionResult(job: CostJob) {
+  if (job.kind === 'batch' && job.task_type === 'daily_fill') {
+    return job.status === 'succeeded' ? '日费用补采结束' : job.status === 'partial_failed' ? '部分日期仍有缺口' : '-';
+  }
   const latest = job.latest_attempt ?? job.attempts?.at(-1);
   if (job.status === 'running' || (job.status === 'pending' && !latest)) return '-';
   if (job.status === 'retry_wait' || job.status === 'pending') return costJobReason(latest?.error_code ?? job.error_code);
@@ -138,12 +144,19 @@ export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job:
           {key:'executor',label:'执行人',children:job.executor_name?.trim() || '-'},
           {key:'count',label:'执行次数',children:job.attempt_count ?? job.attempts?.length ?? 0},
           {key:'result',label:'执行结果',children:collectionResult(job)},
+          ...(job.reconciliation ? [
+            {key:'previous-total',label:'原金额',children:displayAmount(job.reconciliation.previous_total)},
+            {key:'check-total',label:'本次金额',children:displayAmount(job.reconciliation.total)},
+            {key:'difference',label:'核对差额',children:displayAmount(job.reconciliation.difference ?? job.reconciliation.adjustment_amount)},
+          ] : []),
           {key:'created',label:'创建时间',children:time(job.create_time)},
           {key:'first',label:'首次执行时间',children:time(job.first_started_at ?? job.attempts?.[0]?.started_at)},
           {key:'latest',label:'执行时间',children:time(job.latest_started_at ?? job.attempts?.at(-1)?.started_at)},
           {key:'finished',label:'结束时间',children:time(job.finished_at)},
         ]} />
         {job.kind === 'batch' && <>
+          {!!job.missing_daily_dates?.length && <Alert type="warning" showIcon title="仍缺少日费用"
+            description={job.missing_daily_dates.join('、')} />}
           {(job.scope_status && job.scope_status!=='complete') && job.status==='succeeded' && <Alert type="warning" showIcon title="本片已完成，申请范围仍未全部覆盖" description="请继续查看延期、尚未到期和来源窗口外的期间；本片成功不代表全范围费用均已取得。" />}
           {job.requested_scope && <Descriptions column={1} items={[
             {key:'requested',label:'申请范围',children:job.requested_scope.scope==='all'?'全部实际可取历史（当前已知来源目标）':`${job.requested_scope.start_date} 至 ${job.requested_scope.end_date}（含结束日）`},

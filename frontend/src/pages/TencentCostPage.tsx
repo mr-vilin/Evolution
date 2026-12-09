@@ -40,6 +40,7 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
   const { token } = theme.useToken();
   const current=config.data;
   const writable=Boolean(current && account.is_enabled && !busy && !config.loading);
+  const jobsRevision = jobs.data?.map(job => [job.id, job.status, job.finished_at].join(':')).join('|') ?? '';
   const reloadJobs = jobs.reload;
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -143,6 +144,9 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
       <p>{count ? `将创建 ${count} 条手工采集任务` : '结束月份须等于或晚于起始月份'}</p>
       {error && <Alert type="error" showIcon title={error} />}
     </Modal>
+    <TencentCostCoverage accountId={account.id} latestEligibleMonth={current?.latest_eligible_month}
+      canEdit={Boolean(current && account.is_enabled)} jobsRevision={jobsRevision}
+      onJob={id => {setJobId(id); jobs.reload();}} />
     <Modal centered title={<Space size={8} wrap><span>采集任务详情</span>{jobId && <CopyValue value={jobId} label="任务 ID" />}</Space>} open={Boolean(jobId)} width={1140} footer={null}
       styles={{header:{borderBottom:`1px solid ${token.colorBorderSecondary}`,paddingBottom:16,marginBottom:16}}} onCancel={()=>setJobId(null)}>
       <ResourceState {...detail}>{detail.data && <TencentCostJobDetail key={jobId} job={detail.data} account={account} canRerun={account.is_enabled}
@@ -158,7 +162,6 @@ export function TencentCostPage() {
     <Space orientation="vertical" size={24} style={{width:'100%'}}>
       {accountsUnavailable && <Card><ResourceState {...accounts} empty={!account}>{null}</ResourceState></Card>}
       {account && !accountsUnavailable && <CostAccountPanel key={account.id} account={account} />}
-      {account && !accountsUnavailable && <TencentCostCoverage key={`coverage-${account.id}`} accountId={account.id} />}
     </Space>
     {modal}
   </PageHeader>;
