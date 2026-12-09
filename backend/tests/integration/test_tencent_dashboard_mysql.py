@@ -40,6 +40,10 @@ def test_overview_metrics_and_product_comparisons_read_outside_chart_range(cost_
     assert metrics['current_month']['missing_days'] == 16
     assert metrics['product_count']['count'] == 2
     assert metrics['product_count']['yoy']['value'] == '0.000000'
+    assert metrics['product_count']['top_products'] == [
+        {'name': '样例产品甲', 'share': '102.880658'},
+        {'name': '样例产品乙', 'share': '-2.880658'},
+    ]
     assert len(data['months']) == 1
     assert {product['comparisons']['2026-10']['mom']['value'] for product in data['products']} == {'0.000000'}
 
@@ -218,6 +222,7 @@ def test_confirmed_zero_and_missing_month_stay_distinct_in_dashboard_export_and_
         result['TotalDetail']['Total'] = '0.00000000'
         result['TotalDetail']['TimeDetail'][0]['Money'] = '0.00000000'
         return json.dumps({'Response': result}).encode()
+    assert run_job(client, sessions, account, 'nonzero-july', month='2026-07')['status'] == 'succeeded'
     assert run_job(client, sessions, account, 'zero-august', month='2026-08', transport=zero)['status'] == 'succeeded'
     assert run_job(client, sessions, account, 'nonzero-september', month='2026-09')['status'] == 'succeeded'
     path = f"/admin/api/tencent/accounts/{account['id']}"
@@ -225,6 +230,11 @@ def test_confirmed_zero_and_missing_month_stay_distinct_in_dashboard_export_and_
     assert data['months'][0]['total'] == '0.00000000'
     assert data['months'][1]['mom'] == {'value': None, 'reason': 'zero_denominator'}
     assert data['months'][2]['total'] is None
+    overview = client.get(path + '/cost-dashboard?start_month=2026-08&end_month=2026-10&view=overview').json()['data']
+    product = next(row for row in overview['products'] if row['business_code'] == 'p_synthetic_a')
+    assert product['amounts']['2026-08'] == '0.00000000'
+    assert product['comparisons']['2026-08']['mom'] == {'value': '-100.000000', 'reason': None}
+    assert '2026-10' not in product['comparisons']
     response = client.get(path + '/cost-export?start_month=2026-08&end_month=2026-10')
     rows = list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
     august = [row for row in rows if row['账月'] == '2026-08']

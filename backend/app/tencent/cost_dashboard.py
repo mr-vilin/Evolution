@@ -65,7 +65,8 @@ def percentage(value, baseline, reason=None):
     return {'value': format(change, '.6f'), 'reason': None}
 
 
-def dashboard_metrics(current, periods, product_amounts, unidentified_months, complete, compare_reason):
+def dashboard_metrics(current, periods, product_amounts, last_month_product_names,
+                      unidentified_months, complete, compare_reason):
     this_month = current.strftime('%Y-%m')
     last_month = shifted_month(this_month, -1)
     year_months = month_list(current.strftime('%Y-01'), this_month)
@@ -123,11 +124,21 @@ def dashboard_metrics(current, periods, product_amounts, unidentified_months, co
     covered_days = len(covered_dates)
     missing_days = current.day - 1 - sum(day < current.date().isoformat() for day in covered_dates)
     current_average = current_total / covered_days if covered_days else None
+    last_total = monthly_bill_total(last_month)
+    top_products = []
+    if last_total is not None:
+        nonzero = ((code, amount) for code, amount in product_amounts.get(last_month, {}).items() if amount)
+        ranked = sorted(nonzero, key=lambda item: (-item[1], item[0]))
+        top_products = [
+            {'name': last_month_product_names[code],
+             'share': format(amount / abs(last_total) * 100, '.6f') if last_total else None}
+            for code, amount in ranked[:3]
+        ]
     return {
         'year': {'total': display(sum(annual_values)) if annual_values else None,
             'monthly_average': display_average(sum(complete_months) / len(complete_months)) if complete_months else None,
             'yoy': annual_change},
-        'last_month': {'total': display(monthly_bill_total(last_month)),
+        'last_month': {'total': display(last_total),
             'daily_average': display_average(daily_average(last_month)),
             'mom': compare(last_month, -1, monthly_bill_total), 'yoy': compare(last_month, -12, monthly_bill_total),
             'daily_average_mom': compare(last_month, -1, daily_average)},
@@ -138,6 +149,7 @@ def dashboard_metrics(current, periods, product_amounts, unidentified_months, co
                 compare_reason(this_month, last_month, allow_current_partial=True))},
         'product_count': {'count': product_count(last_month),
             'has_unidentified': last_month in unidentified_months,
+            'top_products': top_products,
             'mom': compare(last_month, -1, product_count), 'yoy': compare(last_month, -12, product_count)},
     }
 
@@ -266,6 +278,8 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
     selected_periods = {key: row for key, row in all_periods.items()
         if params.start_month <= row.month <= params.end_month}
     product_amounts = defaultdict(dict)
+    last_month_product_names = {}
+    last_month = shifted_month(this_month, -1)
     unidentified_months = set()
     with localcontext() as ctx:
         ctx.prec = 64
@@ -301,6 +315,8 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
                 if mapped:
                     amounts = product_amounts[period.month]
                     amounts[item.business_code] = amounts.get(item.business_code, Decimal(0)) + item.amount
+                    if period.month == last_month:
+                        last_month_product_names[item.business_code] = item.source_name
                 elif item.amount:
                     unidentified_months.add(period.month)
             if item.period_id not in selected_periods:
@@ -321,7 +337,7 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
                 code = row['business_code']
                 row['comparisons'] = {}
                 for month, amount in row['amounts'].items():
-                    if amount is None or Decimal(amount) == 0:
+                    if amount is None:
                         continue
                     row['comparisons'][month] = {
                         label: percentage(product_amounts.get(month, {}).get(code, Decimal(0)),
@@ -330,8 +346,8 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
                         for target in [shifted_month(month, offset)]
                     }
         total = sum((row.total for row in selected_periods.values()), Decimal(0))
-        extra = {'metrics': dashboard_metrics(current, period_by_month, product_amounts, unidentified_months,
-            complete, compare_reason)} if view == 'overview' else {}
+        extra = {'metrics': dashboard_metrics(current, period_by_month, product_amounts, last_month_product_names,
+            unidentified_months, complete, compare_reason)} if view == 'overview' else {}
     all_complete = all(row['status'] == 'complete' for row in months)
     return {'account': {'id': str(account.id), 'uin': account.uin, 'alias': account.alias},
         'start_month': params.start_month, 'end_month': params.end_month, 'currency': params.currency, 'unit': 'yuan',

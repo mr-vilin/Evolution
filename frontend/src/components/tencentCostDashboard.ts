@@ -36,7 +36,13 @@ export interface CostMetrics {
     missing_days: number;
     daily_average_mom: Change;
   };
-  product_count: { count: number | null; has_unidentified: boolean; mom: Change; yoy: Change };
+  product_count: {
+    count: number | null;
+    has_unidentified: boolean;
+    mom: Change;
+    yoy: Change;
+    top_products?: {name: string; share: string | null}[];
+  };
 }
 export interface CostDashboard {
   currency: string;
@@ -73,4 +79,41 @@ export function costChange(value?: Change) {
   if (value?.value == null) return '-';
   const percent = Number(value.value);
   return `${percent > 0 ? '+' : ''}${percent.toLocaleString('en-US', {maximumFractionDigits:2})}%`;
+}
+
+export function costPercent(value: number) {
+  return `${value.toLocaleString('en-US', {maximumFractionDigits:2})}%`;
+}
+
+export function costShare(amount: bigint, total: bigint) {
+  return costPercent(total ? Number(amount) / Number(total) * 100 : 0);
+}
+
+export function costTrend(value?: Change) {
+  if (value?.value == null) return '-';
+  const percent = Number(value.value);
+  const arrow = percent > 0 ? '↑ ' : percent < 0 ? '↓ ' : '';
+  return arrow + costPercent(Math.abs(percent));
+}
+
+export function costTailKeys(items: {key: string; amount: bigint; keepSeparate?: boolean}[]) {
+  const amounts = items.map(item => ({...item, weight: item.amount < 0n ? -item.amount : item.amount}));
+  const total = amounts.reduce((sum, item) => sum + item.weight, 0n);
+  const ranked = amounts.filter(item => item.weight > 0n && !item.keepSeparate)
+    .sort((left, right) => left.weight === right.weight
+      ? left.key.localeCompare(right.key)
+      : left.weight < right.weight ? -1 : 1);
+  const tail = new Set<string>();
+  let cumulative = 0n;
+  for (const {key, weight} of ranked) {
+    if ((cumulative + weight) * 10n > total) break;
+    tail.add(key);
+    cumulative += weight;
+  }
+  return tail;
+}
+
+export function costChartColor(index: number) {
+  return ['var(--app-primary)', 'var(--app-auxiliary)', 'var(--app-accent)', '#16846e'][index] ??
+    `hsl(${(47 + index * 137.508) % 360} 55% ${index % 2 ? 42 : 57}%)`;
 }

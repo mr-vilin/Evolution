@@ -57,10 +57,16 @@ it('呈现数字指标、柱形图缺口和有效零，全量产品搜索及刷�
   expect(chart.getByText('2026-12')).toBeVisible();
   expect(chart.getAllByText('未到期').length).toBeGreaterThanOrEqual(2);
   expect(screen.queryByText('账月覆盖与比较')).toBeNull();
-  expect(screen.getAllByText('0.00000000').length).toBeGreaterThan(0);
-  fireEvent.change(screen.getByLabelText('搜索费用产品'),{target:{value:'产品11'}});
-  expect(await screen.findByText('产品11')).toBeVisible();
-  expect(screen.queryByText('产品0')).toBeNull();
+  const card = screen.getByText('全部产品月度费用').closest<HTMLElement>('.ant-card')!;
+  const table = within(card);
+  const header = within(card.querySelector<HTMLElement>('.ant-card-head')!);
+  expect(header.getByRole('button',{name:'导出全部产品'})).toBeVisible();
+  expect(table.queryByText(/BusinessCode|产品映射/)).toBeNull();
+  expect(table.getAllByText('¥0.00').length).toBeGreaterThan(0);
+  expect(card.querySelector('.ant-table-body')).toBeNull();
+  fireEvent.change(header.getByLabelText('搜索费用产品'),{target:{value:'产品11'}});
+  expect(await table.findByText('产品11')).toBeVisible();
+  expect(table.queryByText('产品0')).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'刷新看板'}));
   await waitFor(() => expect(paths.filter(path=>path.includes('cost-dashboard')).length).toBe(2));
   expect(await screen.findByLabelText('搜索费用产品')).toHaveValue('产品11');
@@ -92,6 +98,124 @@ it('按产品筛选时柱顶合计包含净退款，未识别组独立，产品�
   expect(chart.getByRole('button',{name:/未识别产品 −¥2.00/})).toBeVisible();
 });
 
+it('按月聚合所选小额产品，柱形图悬浮信息分行且表格环比有标签', async () => {
+  const comparisons = {'2026-09':{yoy:{value:'12',reason:null}, mom:{value:'-11',reason:null}}};
+  const productData = {...data, months:data.months.map(month => month.month === '2026-09'
+    ? {...month,status:'complete',reconciliation_status:'reconciled'} : month), metrics:{...data.metrics,
+    year:{...data.metrics.year, yoy:{value:'12', reason:null}},
+    last_month:{...data.metrics.last_month, yoy:{value:'-11', reason:null}},
+    current_month:{...data.metrics.current_month, covered_through:'2026-10-07', missing_days:4},
+    product_count:{...data.metrics.product_count,
+      top_products:[{name:'主要服务',share:'91.000000'}, {name:'小额甲',share:'5.000000'}, {name:'小额乙',share:'4.000000'}]},
+  }, products:[
+    ['主要服务','84.32100000','90.00000000'], ['小额甲','6.67900000','10.00000000'],
+    ['小额乙','5.00000000','0.00000000'], ['小额丙','4.00000000','0.00000000'],
+  ].map(([source_name, total, august], index) => ({key:String(index), source_name, business_code:String(index),
+    mapping_status:'mapped', total, comparisons, amounts:{'2026-08':august,'2026-09':total}})),
+  };
+  vi.stubGlobal('fetch', vi.fn(async (path:string) => new Response(JSON.stringify({data:path.endsWith('/accounts')
+    ? [{id:'1',alias:'主账号',uin:'10001',is_enabled:true}] : productData,meta:{}}))));
+  render(<App><TencentCostDashboardPage /></App>);
+  const metrics = within(await screen.findByRole('region',{name:'费用指标'}));
+  expect(await metrics.findByText('↑ 12%')).toHaveClass('ant-tag-success');
+  expect(metrics.getByText('↓ 11%')).toHaveClass('ant-tag-error');
+  expect(metrics.getByText('截至 2026-10-07（缺4天）')).toBeVisible();
+  expect(metrics.getByRole('list',{name:'上月费用前三产品'})).toHaveTextContent('主要服务 91%小额甲 5%小额乙 4%');
+  const chart = within(await screen.findByRole('region',{name:'月度费用柱形图'}));
+  expect(chart.getByRole('button',{name:/总额/}).style.background).toBe('var(--app-auxiliary)');
+  fireEvent.click(screen.getByText('按产品'));
+  expect(chart.getByRole('button',{name:'2026-09 其他 ¥9.00'})).toBeVisible();
+  expect(chart.getByRole('button',{name:'2026-08 其他 ¥10.00'})).toBeVisible();
+  const main = chart.getByRole('button',{name:'2026-09 主要服务 ¥84.32'});
+  fireEvent.focus(main);
+  const tooltip = await screen.findByRole('tooltip');
+  const tooltipLines = within(tooltip).getByText('同比 ↑ 12%').parentElement!.children;
+  expect(Array.from(tooltipLines, line => line.textContent)).toEqual([
+    '主要服务','金额 ¥84.32','占比 84.32%','同比 ↑ 12%','环比 ↓ 11%',
+  ]);
+  expect(tooltip.querySelector('.ant-tag')).toBeNull();
+  fireEvent.blur(main);
+  const other = chart.getByRole('button',{name:'2026-09 其他 ¥9.00'});
+  fireEvent.focus(other);
+  const otherShare = await screen.findByText('占比 9%');
+  expect(Array.from(otherShare.parentElement!.children, line => line.textContent)).toEqual(['其他','金额 ¥9.00','占比 9%']);
+  const detail = within(screen.getByText('全部产品月度费用').closest<HTMLElement>('.ant-card')!);
+  const monthlyCell = detail.getByText('主要服务').closest('tr')?.querySelector('.tencent-cost-table-cell .ant-tag-error');
+  expect(monthlyCell).toHaveTextContent('↓ 11%');
+  expect(monthlyCell?.parentElement).not.toHaveTextContent('环比');
+  fireEvent.click(screen.getByRole('checkbox',{name:'主要服务'}));
+  expect(chart.queryByRole('button',{name:/其他/})).toBeNull();
+  expect(chart.getByRole('button',{name:'2026-09 小额乙 ¥5.00'})).toBeVisible();
+  expect(chart.getByText('¥15.67')).toBeVisible();
+});
+
+it('明细区分缺口和未来账月，独立年度切换时使用自己的查询范围', async () => {
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (path:string) => {
+    paths.push(path);
+    return new Response(JSON.stringify({data:path.endsWith('/accounts')
+      ? [{id:'1',alias:'主账号',uin:'10001',is_enabled:true}]
+      : path.includes('start_month=2025-01') ? {...data,months:[]} : data,meta:{}}));
+  }));
+  render(<App><TencentCostDashboardPage /></App>);
+  const table = within((await screen.findByText('全部产品月度费用')).closest<HTMLElement>('.ant-card')!);
+  const columnTitle = {selector:'.ant-table-column-title'};
+  expect((await table.findAllByText('2026-09（有缺口）', columnTitle)).some(header => header.getAttribute('aria-hidden') !== 'true')).toBe(true);
+  expect(table.getAllByText('2026-11（未统计）', columnTitle).length).toBeGreaterThan(0);
+  const row = (await table.findByText('产品0')).closest('tr')!;
+  const cells = within(row).getAllByRole('cell');
+  expect(cells[8]).toHaveTextContent('¥0.00-');
+  expect(within(cells[8]).getByText('-')).toHaveClass('ant-tag');
+  expect(cells[9]).toHaveTextContent('¥0.00');
+  expect(cells[9].querySelector('.ant-tag')).toBeNull();
+  expect(cells[11].querySelector('.ant-tag')).toBeNull();
+  fireEvent.click(table.getByText('年度'));
+  fireEvent.mouseDown(table.getByRole('combobox',{name:'产品明细年度'}));
+  fireEvent.click(await screen.findByText('2025 年'));
+  await waitFor(() => expect(paths.some(path => path.includes('start_month=2025-01&end_month=2025-12') && path.includes('view=overview'))).toBe(true));
+  expect((await table.findAllByText('2025-12（有缺口）', columnTitle)).length).toBeGreaterThan(0);
+  expect(within(screen.getByRole('region',{name:'月度费用柱形图'})).getByText('2026-12')).toBeVisible();
+});
+
+it('两个环形图默认使用概览数据，独立月份只切换当前图', async () => {
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (path:string) => {
+    paths.push(path);
+    return new Response(JSON.stringify({data:path.endsWith('/accounts')
+      ? [{id:'1',alias:'主账号',uin:'10001',is_enabled:true}] : data,meta:{}}));
+  }));
+  render(<App><TencentCostDashboardPage /></App>);
+  const months = within(await screen.findByRole('region',{name:'月份总额占比'}));
+  const products = within(screen.getByRole('region',{name:'产品总额占比'}));
+  expect(await months.findByRole('list',{name:'月份总额占比明细'})).toHaveTextContent('2026-09100%¥12.34');
+  expect(months.queryByText('月份')).toBeNull();
+  expect(products.getByRole('list',{name:'产品总额占比明细'})).toHaveTextContent('产品11');
+  expect(paths.filter(path => path.includes('cost-dashboard'))).toHaveLength(1);
+  fireEvent.click(products.getByText('月份'));
+  await waitFor(() => expect(paths.some(path => path.includes('start_month=2026-10&end_month=2026-10') && !path.includes('view=overview'))).toBe(true));
+  expect(months.getByText('2026-01 至 2026-10')).toBeVisible();
+  expect(products.queryByText('2026-01 至 2026-10')).toBeNull();
+  fireEvent.click(products.getByText('跟随费用概览'));
+  expect(products.getByText('2026-01 至 2026-10')).toBeVisible();
+});
+
+it('产品环形图在移除负值后聚合尾部 9%，保留超出 10% 预算的下一产品', async () => {
+  const productData = {...data, products:[
+    ['主要产品','85'], ['单列产品','6'], ['小额产品','5'], ['末尾产品','4'], ['退款产品','-3'],
+  ].map(([source_name, total], index) => ({key:String(index), source_name, business_code:String(index),
+    mapping_status:'mapped', total, amounts:{}}))};
+  vi.stubGlobal('fetch', vi.fn(async (path:string) => new Response(JSON.stringify({data:path.endsWith('/accounts')
+    ? [{id:'1',alias:'主账号',uin:'10001',is_enabled:true}] : productData, meta:{}}))));
+  render(<App><TencentCostDashboardPage /></App>);
+  const legend = within(await screen.findByRole('list',{name:'产品总额占比明细'}));
+  expect(legend.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+    '主要产品85%¥85.00', '单列产品6%¥6.00', '其他9%¥9.00',
+  ]);
+  fireEvent.focus(screen.getByRole('button',{name:'其他 9% ¥9.00'}));
+  const tooltip = await screen.findByRole('tooltip');
+  expect(tooltip).toHaveTextContent('其他占比 9%金额 ¥9.00');
+});
+
 it('查询失败显示重试并隐藏旧结果，导出不可用', async () => {
   let fail=false;
   vi.stubGlobal('fetch',vi.fn(async (path:string) => {
@@ -115,9 +239,9 @@ it('金额按完整十进制精确三态排序，空值始终置底并切换单�
   ]};
   vi.stubGlobal('fetch',vi.fn(async (path:string)=>new Response(JSON.stringify({data:path.endsWith('/accounts')?[{id:'1',alias:'主账号',uin:'10001',is_enabled:true}]:sortedData,meta:{}}))));
   render(<App><TencentCostDashboardPage /></App>);
-  await screen.findByText('高额甲', {}, {timeout:5000});
-  const title=screen.getByText('全部产品月度费用');
+  const title=await screen.findByText('全部产品月度费用', {}, {timeout:5000});
   const card=title.closest('.ant-card')!;
+  await within(card as HTMLElement).findByText('高额甲', {}, {timeout:5000});
   const names=()=>Array.from(card.querySelectorAll('.ant-table-tbody tr[data-row-key]')).map(row=>row.textContent!.match(/高额甲|高额乙|负费用/)?.[0]);
   const clickColumn = (name: string | RegExp) => fireEvent.click(within(card as HTMLElement).getByRole('columnheader',{name}));
   clickColumn(/已采集小计/);

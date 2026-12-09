@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Checkbox, Tooltip } from 'antd';
 import { decimalValue } from './tencentPresentation';
-import { costAmount, costChange, type CostMonth, type CostProduct } from './tencentCostDashboard';
+import { costAmount, costChartColor, costShare, costTailKeys, costTrend, type CostMonth, type CostProduct } from './tencentCostDashboard';
 
 const unidentifiedKey = 'unidentified';
 
@@ -29,8 +29,7 @@ export function TencentCostChart({months, data, products, mode, currency}: {
   const options = mapped.map((product, index) => ({
     key: product.key,
     name: product.source_name,
-    color: ['var(--app-primary)', 'var(--app-auxiliary)', 'var(--app-accent)', '#16846e'][index] ??
-      `hsl(${(47 + index * 137.508) % 360} 55% ${index % 2 ? 42 : 57}%)`,
+    color: costChartColor(index),
     value: (month:string) => decimalValue(product.amounts[month]),
     compare: (month:string) => product.comparisons?.[month],
   }));
@@ -49,21 +48,27 @@ export function TencentCostChart({months, data, products, mode, currency}: {
   const lookup = new Map(data.map(month => [month.month, month]));
   const stacks = months.map(month => {
     const bill = lookup.get(month);
-    const segments = mode === 'product' ? visible.flatMap(option => {
+    const monthlyProducts = mode === 'product' ? visible.flatMap(option => {
       const amount = option.value(month);
-      if (amount === null) return [];
-      return [{key:option.key, name:option.name, color:option.color, amount, change:option.compare(month)}];
+      return amount === null ? [] : [{key:option.key, name:option.name, color:option.color, amount, change:option.compare(month)}];
     }) : [];
+    const tail = costTailKeys(monthlyProducts.map(part => ({...part, keepSeparate:part.key === unidentifiedKey})));
+    const segments = monthlyProducts.filter(part => !tail.has(part.key));
+    if (tail.size) {
+      const other = monthlyProducts.reduce((sum, part) => tail.has(part.key) ? sum + part.amount : sum, 0n);
+      segments.push({key:'other', name:'其他', color:'var(--app-cost-other)', amount:other, change:undefined});
+    }
     const total = mode === 'total' ? decimalValue(bill?.total) :
       segments.length ? segments.reduce((sum, part) => sum + part.amount, 0n) :
       bill?.coverage_complete && !noProductsSelected ? 0n : null;
     const plotted = mode === 'total' && total !== null ? [{
-      key:'total', name:'总额', color:'var(--app-primary)', amount:total,
+      key:'total', name:'总额', color:'var(--app-auxiliary)', amount:total,
       change:bill ? {mom:bill.mom, yoy:bill.yoy} : undefined,
     }] : segments;
     const positive = plotted.reduce((sum, part) => part.amount > 0n ? sum + part.amount : sum, 0n);
     const negative = plotted.reduce((sum, part) => part.amount < 0n ? sum - part.amount : sum, 0n);
-    return {month, bill, total, plotted, positive, negative};
+    const selectedVolume = monthlyProducts.reduce((sum, part) => sum + (part.amount < 0n ? -part.amount : part.amount), 0n);
+    return {month, bill, total, plotted, positive, negative, selectedVolume};
   });
   const positiveMax = stacks.reduce((max, stack) => stack.positive > max ? stack.positive : max, 0n);
   const negativeMax = stacks.reduce((max, stack) => stack.negative > max ? stack.negative : max, 0n);
@@ -103,7 +108,8 @@ export function TencentCostChart({months, data, products, mode, currency}: {
               <div className="tencent-cost-chart-baseline" style={{top:`${zero}%`}} />
               {stack.plotted.map(part => {
                 if (part.amount === 0n) return null;
-                const size = height(part.amount < 0n ? -part.amount : part.amount);
+                const magnitude = part.amount < 0n ? -part.amount : part.amount;
+                const size = height(magnitude);
                 let top = zero + height(negative);
                 if (part.amount > 0n) {
                   positive += part.amount;
@@ -114,9 +120,13 @@ export function TencentCostChart({months, data, products, mode, currency}: {
                 const amount = costAmount(part.amount, currency);
                 const label = `${stack.month} ${part.name} ${amount}`;
                 return <Tooltip key={part.key} trigger={['hover', 'focus']} title={<>
-                  <div>{stack.month} · {part.name}</div>
+                  <div>{mode === 'product' ? part.name : `${stack.month} · ${part.name}`}</div>
                   <div>金额 {amount}</div>
-                  <div>同比 {costChange(part.change?.yoy)} · 环比 {costChange(part.change?.mom)}</div>
+                  {mode === 'product' && <div>占比 {costShare(magnitude, stack.selectedVolume)}</div>}
+                  {part.key !== 'other' && <>
+                    <div>同比 {costTrend(part.change?.yoy)}</div>
+                    <div>环比 {costTrend(part.change?.mom)}</div>
+                  </>}
                 </>}>
                   <button type="button" className="tencent-cost-chart-segment" aria-label={label}
                     style={{top:`${top}%`, height:`${size}%`, background:part.color}} />
