@@ -17,6 +17,7 @@ from app.dependencies import get_runtime
 from app.persistence.models import TencentAccount, TencentCostItem, TencentCostPeriod, TencentSyncJob, TencentSyncConfig
 from app.web import utc_datetime
 from .access import require_action, require_actor, require_dataset
+from .collection import ACTIVE, RECONCILIATION_TASK_TYPES
 from .errors import TencentError
 
 router = APIRouter(prefix='/admin/api/tencent', tags=['腾讯云费用看板'])
@@ -154,7 +155,7 @@ def dashboard_metrics(current, periods, product_amounts, last_month_product_name
     }
 
 
-def read_dashboard(db, account_id, params, *, now=None, view='details'):
+def read_dashboard(db, account_id, params, *, now=None, view='details', dataset_epoch=None):
     """读取已提交财务当前值；组织世代只约束在途资格，不使成功账期失效。"""
     instant=now or datetime.now(timezone.utc)
     current = (instant.replace(tzinfo=timezone.utc) if instant.tzinfo is None else instant).astimezone(ZoneInfo('Asia/Shanghai'))
@@ -205,6 +206,11 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
         TencentSyncJob.snapshot['currency'].as_string()==params.currency)
         .order_by(TencentSyncJob.id)).all()
     latest_display={row.month:row for row in jobs}
+    reconciling_months = {
+        job.month for job in jobs
+        if job.dataset_epoch == dataset_epoch and job.status in ACTIVE
+        and (job.task_type in RECONCILIATION_TASK_TYPES or job.snapshot.get('retries_reconciliation') is True)
+    } if view == 'coverage' else set()
     # 资格栅栏只隔离新执行，任务/尝试失败仍展示，不降级已提交费用；源采集失败维持原语义。
     gate_codes={'DATASET_CHANGED','INITIALIZATION_INCOMPLETE','TENCENT_CREDENTIAL_CHANGED',
         'TENCENT_ACCOUNT_UNAVAILABLE','TENCENT_ACTOR_REVOKED','TENCENT_COST_CONFIG_CHANGED','TENCENT_COST_CONTRACT_CHANGED',
@@ -301,6 +307,7 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
             months.append({'month': month, 'total': money(period.total) if period else None,
                 'reconciliation_status': ('reconciled' if period.coverage.get('reconciled') else 'collected')
                     if period and period.granularity=='month' else 'unreconciled',
+                **({'reconciling': month in reconciling_months} if view == 'coverage' else {}),
                 'status': status, 'coverage_complete': complete(period), 'source_granularity': period.granularity if period else None,
                 'covered_dates':getattr(period,'covered_dates',[]) if period else [],
                 'covered_through':getattr(period,'covered_through',None) if period else None,
@@ -357,13 +364,14 @@ def read_dashboard(db, account_id, params, *, now=None, view='details'):
         'coverage_complete': all_complete, 'months': months, 'products': list(products.values()), **extra}
 
 
-@router.get('/accounts/{account_id}/cost-dashboard', operation_id='tencent_cost_dashboard_get')
+@router.get('/accounts/{account_id}/cost-dashboard', operation_id='tencent_cost_dashboard_get',
+    description='账月覆盖视图的 reconciling 表示该账月存在等待执行、等待重试或执行中的核对任务。')
 def get_dashboard(account_id: int, params: Annotated[DashboardViewQuery, Query()], request: Request,
     identity=Depends(require_action('tencent.cost.read')), runtime=Depends(get_runtime)):
     with runtime.sessions.begin() as db:
-        require_dataset(db, lock=True)
+        epoch = require_dataset(db, lock=True)
         require_actor(db, identity)
-        data = read_dashboard(db, account_id, params, view=params.view)
+        data = read_dashboard(db, account_id, params, view=params.view, dataset_epoch=epoch)
         request.state.tencent_target = data['account']['uin']
     return {'data': data, 'meta': {}}
 

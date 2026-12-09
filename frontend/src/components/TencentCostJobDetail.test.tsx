@@ -1,8 +1,8 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from 'antd';
 import { afterEach, expect, it, vi } from 'vitest';
-import { TencentCostJobDetail } from './TencentCostJobDetail';
+import { TencentCostJobDetail, type CostJob } from './TencentCostJobDetail';
 
 afterEach(() => vi.unstubAllGlobals());
 it('详情显示关键字段及倒序执行历史，人工重跑关联原任务', async () => {
@@ -51,4 +51,39 @@ it('范围批次单片成功仍披露延期及未知历史，不宣称全范围�
   expect(screen.getByText('2026-02-14 至 2026-03-05（含结束日）')).toBeVisible();
   expect(screen.getByText('2026-02（完整月）')).toBeVisible();
   expect(screen.getByText('账号费用发生起点仍未知，更早历史待评估')).toBeVisible();
+});
+
+it('补采历史每个日期一行，显示最新执行结果并限制每页五行', () => {
+  const started_at = '2026-12-01T00:00:00Z';
+  const finished_at = '2026-12-01T00:00:01Z';
+  const children: CostJob[] = Array.from({length:6}, (_, i) => ({
+    id:String(i), month:'2026-11', period_key:`2026-11-0${i + 1}`, granularity:'day',
+    status:i === 0 ? 'succeeded' : 'pending', attempt_count:i === 0 ? 2 : 0,
+    latest_started_at:i === 0 ? started_at : null,
+    latest_attempt:i === 0 ? {id:'8', attempt_no:2, status:'succeeded', started_at, finished_at,
+      execution_output:{row_count:1, total:'12.00000000'}} : null,
+  }));
+  render(<App><TencentCostJobDetail canRerun onRerun={vi.fn()} job={{
+    id:'batch', kind:'batch', task_type:'daily_fill', month:'2026-11', status:'running', children,
+    attempt_count:2, first_started_at:'2026-11-30T00:00:00Z', batch_started_at:'2026-11-30T12:00:00Z',
+    missing_daily_dates:['2026-11-06'], outside_known_source_window:['2026-11-06'],
+  }} /></App>);
+  expect(screen.queryByText(/父批次仅汇总账月结果/)).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('2026-11-06')).toBeNull();
+  expect(screen.getByText('首次执行时间').closest('.ant-descriptions-item')).toHaveTextContent('2026-11-30 08:00:00');
+  expect(screen.getByText('执行时间').closest('.ant-descriptions-item')).toHaveTextContent('2026-11-30 20:00:00');
+  expect(screen.getByText('执行次数').closest('.ant-descriptions-item')).toHaveTextContent('2');
+  const historyButton = screen.getByRole('button', {name:'执行历史'});
+  expect(screen.getAllByRole('button')).toEqual([historyButton]);
+  fireEvent.click(historyButton);
+  const table = within(screen.getByRole('table'));
+  const dates = () => table.getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell')[0].textContent);
+  expect(dates()).toEqual(children.slice(0,5).map(child => child.period_key));
+  const first = within(table.getAllByRole('row')[1]).getAllByRole('cell');
+  expect(first.map(cell => cell.textContent)).toEqual([
+    '2026-11-01','2','执行成功','采集 1 条，账单金额 12.00元','2026-12-01 08:00:00','2026-12-01 08:00:01',
+  ]);
+  fireEvent.click(screen.getByTitle('2'));
+  expect(dates()).toEqual(['2026-11-06']);
 });

@@ -117,8 +117,8 @@ it('按月聚合所选小额产品，柱形图悬浮信息分行且表格环比�
     ? [{id:'1',alias:'主账号',uin:'10001',is_enabled:true}] : productData,meta:{}}))));
   render(<App><TencentCostDashboardPage /></App>);
   const metrics = within(await screen.findByRole('region',{name:'费用指标'}));
-  expect(await metrics.findByText('↑ 12%')).toHaveClass('ant-tag-success');
-  expect(metrics.getByText('↓ 11%')).toHaveClass('ant-tag-error');
+  expect(await metrics.findByText('↑ 12%')).toHaveClass('ant-tag-error');
+  expect(metrics.getByText('↓ 11%')).toHaveClass('ant-tag-success');
   expect(metrics.getByText('截至 2026-10-07（缺4天）')).toBeVisible();
   expect(metrics.getByRole('list',{name:'上月费用前三产品'})).toHaveTextContent('主要服务 91%小额甲 5%小额乙 4%');
   const chart = within(await screen.findByRole('region',{name:'月度费用柱形图'}));
@@ -140,7 +140,7 @@ it('按月聚合所选小额产品，柱形图悬浮信息分行且表格环比�
   const otherShare = await screen.findByText('占比 9%');
   expect(Array.from(otherShare.parentElement!.children, line => line.textContent)).toEqual(['其他','金额 ¥9.00','占比 9%']);
   const detail = within(screen.getByText('全部产品月度费用').closest<HTMLElement>('.ant-card')!);
-  const monthlyCell = detail.getByText('主要服务').closest('tr')?.querySelector('.tencent-cost-table-cell .ant-tag-error');
+  const monthlyCell = detail.getByText('主要服务').closest('tr')?.querySelector('.tencent-cost-table-cell .ant-tag-success');
   expect(monthlyCell).toHaveTextContent('↓ 11%');
   expect(monthlyCell?.parentElement).not.toHaveTextContent('环比');
   fireEvent.click(screen.getByRole('checkbox',{name:'主要服务'}));
@@ -158,12 +158,14 @@ it('明细展示未核对的整月费用并区分缺口和未来账月，独立�
       : path.includes('start_month=2025-01') ? {...data,months:[]} : {
         ...data, months:data.months.map(month => month.month === '2026-09'
           ? {...month, status:'complete', reconciliation_status:'collected'} : month),
+        products:data.products.map((product, index) => index === 0
+          ? {...product, amounts:{...product.amounts, '2026-10':'4.20000000'}} : product),
       },meta:{}}));
   }));
   render(<App><TencentCostDashboardPage /></App>);
   const table = within((await screen.findByText('全部产品月度费用')).closest<HTMLElement>('.ant-card')!);
   const columnTitle = {selector:'.ant-table-column-title'};
-  expect((await table.findAllByText('2026-09（已采集）', columnTitle)).some(header => header.getAttribute('aria-hidden') !== 'true')).toBe(true);
+  expect((await table.findAllByText('2026-09（未核对）', columnTitle)).some(header => header.getAttribute('aria-hidden') !== 'true')).toBe(true);
   expect(table.getAllByText('2026-10（有缺口）', columnTitle).length).toBeGreaterThan(0);
   expect(table.getAllByText('2026-11（未统计）', columnTitle).length).toBeGreaterThan(0);
   const row = (await table.findByText('产品0')).closest('tr')!;
@@ -171,9 +173,11 @@ it('明细展示未核对的整月费用并区分缺口和未来账月，独立�
   expect(cells[8]).toHaveTextContent('¥0.00-');
   expect(within(cells[8]).getByText('-')).toHaveClass('ant-tag');
   expect(cells[9]).toHaveTextContent('¥1.02-');
-  expect(cells[10]).toHaveTextContent('¥0.00');
+  expect(cells[10]).toHaveTextContent(/^¥4\.20$/);
   expect(cells[10].querySelector('.ant-tag')).toBeNull();
-  expect(cells[11].querySelector('.ant-tag')).toBeNull();
+  expect(cells[11]).toHaveTextContent(/^-$/);
+  const missing = within((await table.findByText('产品1')).closest('tr')!).getAllByRole('cell');
+  expect(missing[10]).toHaveTextContent(/^-$/);
   fireEvent.click(table.getByText('年度'));
   fireEvent.mouseDown(table.getByRole('combobox',{name:'产品明细年度'}));
   fireEvent.click(await screen.findByText('2025 年'));

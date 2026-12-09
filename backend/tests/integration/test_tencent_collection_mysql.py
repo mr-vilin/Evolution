@@ -1,9 +1,10 @@
 """数据采集改版，通过真实 HTTP、MySQL 和 worker 验证。"""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from app.config import get_settings
 from app.main import app
-from app.tencent import cost_router
+from app.tencent import cost_calendar, cost_router
 from app.tencent.cost_scheduler import TencentCostScheduler
 from app.tencent.cost_worker import TencentCostWorker
 from test_tencent_accounts_mysql import tencent_http
@@ -111,12 +112,17 @@ def test_manual_reconciliation_reuses_pending_task_and_publishes_month(cost_http
     month = {'start_month': '2026-11', 'end_month': '2026-11', 'idempotency_key': 'fetch-november'}
     assert client.post(base + '/collection-months', json=month).status_code == 202
     assert worker.run_once()
+    coverage_url = base + '/cost-dashboard?start_month=2026-11&end_month=2026-11&view=coverage'
+    assert client.get(coverage_url).json()['data']['months'][0]['reconciling'] is False
     body = {'month': '2026-11', 'idempotency_key': 'check-november'}
     url = base + '/collection-reconciliations'
     first = client.post(url, json=body)
     assert first.status_code == 202, first.text
     job = first.json()['data']
     assert job['task_type'] == 'reconcile'
+    while_queued = client.get(coverage_url).json()['data']['months'][0]
+    assert while_queued['reconciling'] is True
+    assert while_queued['reconciliation_status'] == 'collected'
     assert client.post(url, json={**body, 'idempotency_key': 'second-click'}).json()['data']['id'] == job['id']
     assert worker.run_once()
     result = client.get('/admin/api/tencent/cost-jobs/' + job['id']).json()['data']
@@ -125,8 +131,29 @@ def test_manual_reconciliation_reuses_pending_task_and_publishes_month(cost_http
     assert result['reconciliation']['previous_total'] == '12.00000000'
     assert result['reconciliation']['total'] == '12.00000000'
     assert result['reconciliation']['difference'] == '0.00000000'
-    snapshot = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11').json()['data']
-    assert snapshot['months'][0]['reconciliation_status'] == 'reconciled'
+    completed = client.get(coverage_url).json()['data']['months'][0]
+    assert completed['reconciliation_status'] == 'reconciled'
+    assert completed['reconciling'] is False
+
+
+def test_daily_average_excludes_previous_month_and_classifies_thresholds(cost_http, monkeypatch):
+    client, _, account = cost_http
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: datetime(2026, 12, 8, 4))
+    totals = {'2026-10-31': (Decimal('9999'), 'restored')}
+    totals.update({f'2026-11-{day:02}': (Decimal(amount), 'collected')
+                   for day, amount in enumerate(('0', '100', '120', '120.00000001', '159.99999999'), 1)})
+    monkeypatch.setattr(cost_calendar, 'daily_totals', lambda *args: totals)
+    url = f"/admin/api/tencent/accounts/{account['id']}/cost-calendar/2026-11"
+    data = client.get(url).json()['data']
+    assert data['daily_average'] == '100.00000000'
+    assert data['reconciliation_difference'] is None
+    assert [day['average_level'] for day in data['days'][:6]] == [
+        'within_average', 'within_average', 'within_20_percent', 'over_20_percent', 'over_20_percent', None,
+    ]
+    totals.clear()
+    data = client.get(url).json()['data']
+    assert data['daily_average'] is None
+    assert all(day['average_level'] is None for day in data['days'])
 
 
 def test_daily_calendar_restores_original_total_and_fills_gaps_without_changing_month(cost_http, monkeypatch):
@@ -159,7 +186,9 @@ def test_daily_calendar_restores_original_total_and_fills_gaps_without_changing_
     calendar_url = base + '/cost-calendar/2026-11'
     initial = client.get(calendar_url).json()['data']
     assert initial['days'][0] == {'date': '2026-11-01', 'total': '12.00000000',
-                                 'source': 'restored', 'trend': None, 'future': False}
+                                 'source': 'restored', 'trend': None, 'average_level': 'within_average', 'future': False}
+    assert initial['daily_average'] == '12.00000000'
+    assert initial['reconciliation_difference'] == '0.00000000'
     assert initial['fillable_dates'] == [f'2026-11-{day:02}' for day in range(2, 31)]
     queried.clear()
     url = base + '/collection-daily-fills'
@@ -168,22 +197,76 @@ def test_daily_calendar_restores_original_total_and_fills_gaps_without_changing_
     assert accepted.status_code == 202, accepted.text
     parent_id = accepted.json()['data']['id']
     assert client.post(url, json={**fill, 'idempotency_key': 'duplicate'}).json()['data']['id'] == parent_id
+    detail_url = '/admin/api/tencent/cost-jobs/' + parent_id
+    queued = client.get(detail_url).json()['data']
+    assert queued['attempt_count'] == 0
+    assert queued['first_started_at'] is None and queued['batch_started_at'] is None
+    assert all(child['attempt_count'] == 0 and child['latest_attempt'] is None for child in queued['children'])
     for _ in range(29):
         assert worker.run_once()
     assert queried == set(initial['fillable_dates'])
-    detail = client.get('/admin/api/tencent/cost-jobs/' + parent_id).json()['data']
+    detail = client.get(detail_url).json()['data']
+    first_start = now.replace(tzinfo=timezone.utc)
+    assert detail['attempt_count'] == 29
+    assert datetime.fromisoformat(detail['first_started_at']) == first_start
+    assert datetime.fromisoformat(detail['batch_started_at']) == first_start
     assert detail['status'] == 'partial_failed'
     assert detail['missing_daily_dates'] == ['2026-11-03']
+    history = {child['period_key']: child for child in detail['children']}
+    assert len(detail['children']) == len(history) == 29
+    success = history['2026-11-02']
+    assert success['attempt_count'] == 1
+    assert datetime.fromisoformat(success['latest_started_at']) == now.replace(tzinfo=timezone.utc)
+    assert success['latest_attempt']['execution_output']['total'] == '12.00000000'
+    assert history['2026-11-03']['latest_attempt']['status'] == 'failed'
     assert client.post(url, json={**fill, 'idempotency_key': 'duplicate'}).json()['data']['id'] == parent_id
     calendar = client.get(calendar_url).json()['data']
     assert calendar['days'][1]['total'] == '12.00000000'
     assert calendar['days'][1]['source'] == 'collected'
     assert calendar['days'][2]['total'] is None
+    assert calendar['days'][2]['average_level'] is None
     assert calendar['differs_from_reconciled'] is True
+    assert calendar['daily_average'] == '12.00000000'
+    assert calendar['reconciliation_difference'] == '336.00000000'
     bill = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11').json()['data']['months'][0]
     assert bill['total'] == '12.00000000'
     assert bill['reconciliation_status'] == 'reconciled'
     assert bill['status'] == 'complete'
+
+    # 下一批仅剩一个日期，该日期暂时失败后重试，两次均应计入本批次数。
+    next_day_calls = 0
+
+    def retry_transport(credential, action, params):
+        nonlocal next_day_calls
+        next_day_calls += 1
+        if next_day_calls == 1:
+            return b'{"Response":{"Error":{"Code":"InternalError"},"RequestId":"retryable-date"}}'
+        return daily_transport(credential, action, params)
+
+    now += timedelta(minutes=5)
+    next_start = now.replace(tzinfo=timezone.utc)
+    accepted = client.post(url, json={**fill, 'idempotency_key': 'fill-again'})
+    assert accepted.status_code == 202, accepted.text
+    next_parent_id = accepted.json()['data']['id']
+    next_detail_url = '/admin/api/tencent/cost-jobs/' + next_parent_id
+    queued = client.get(next_detail_url).json()['data']
+    assert queued['attempt_count'] == 0 and queued['batch_started_at'] is None
+    assert datetime.fromisoformat(queued['first_started_at']) == first_start
+    retry_worker = TencentCostWorker(sessions, app.dependency_overrides[get_settings](), retry_transport, now=lambda: now)
+    assert retry_worker.run_once()
+    waiting = client.get(next_detail_url).json()['data']
+    assert waiting['attempt_count'] == 1
+    assert waiting['children'][0]['status'] == 'retry_wait'
+    now = datetime.fromisoformat(waiting['children'][0]['next_attempt_at']).replace(tzinfo=None)
+    assert retry_worker.run_once()
+    retried = client.get(next_detail_url).json()['data']
+    assert retried['status'] == 'succeeded'
+    assert retried['attempt_count'] == retried['children'][0]['attempt_count'] == 2
+    assert datetime.fromisoformat(retried['first_started_at']) == first_start
+    assert datetime.fromisoformat(retried['batch_started_at']) == next_start
+    listed = client.get(base + '/cost-jobs?collection=true&task_type=daily_fill').json()['data']
+    assert listed[0]['id'] == next_parent_id
+    assert listed[0]['batch_started_at'] == retried['batch_started_at']
 
 
 def test_changing_reconciliation_date_during_outage_uses_new_date(cost_http,monkeypatch):

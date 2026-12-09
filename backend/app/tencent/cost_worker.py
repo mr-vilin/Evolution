@@ -66,7 +66,7 @@ class TencentCostWorker:
         if snapshot['handler'] not in {CONTRACT,PERIOD_CONTRACT} or config.currency!=snapshot['currency']:
             raise TencentError('TENCENT_COST_CONTRACT_CHANGED', '费用执行契约已变化')
         if snapshot['handler']==CONTRACT and snapshot.get('granularity','month')!='month':
-            raise TencentError('TENCENT_COST_CONTRACT_CHANGED','旧月契约不支持日费用')
+            raise TencentError('TENCENT_COST_CONTRACT_CHANGED','旧月契约不支持单日费用')
         return config
 
     def claim(self, now=None):
@@ -320,7 +320,7 @@ class TencentCostWorker:
 
     @staticmethod
     def _finish(db, config, job, attempt, receipt, now):
-        # 回执和业务结果同事务提交。日费用补采的回执本身即为日历使用的有效日金额。
+        # 回执和业务结果同事务提交。单日费用补采的回执本身即为日历使用的有效日金额。
         attempt.execution_output, attempt.status, attempt.finished_at = receipt, 'succeeded', now
         attempt.return_state = 'VALUE'
         job.status, job.finished_at, job.commit_receipt, job.error_code = 'succeeded', now, receipt, None

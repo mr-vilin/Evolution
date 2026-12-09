@@ -103,7 +103,7 @@ export function TencentCostHistoryPanel({accountId,enabled,onAccepted,refreshRev
           {key:'success',label:'最近成功时间',children:dateTime(data.last_success_at)},
           {key:'pending',label:'已受理待执行',children:`${data.pending_count} 个期间`},
         ]}/>
-        <p style={{color:'var(--app-muted)',margin:0}}>来源依据：{data.source_window.basis==='cost-analysis-public-window-v1'?'腾讯云成本分析公开时间窗说明':data.source_window.basis}。月覆盖保留月粒度，不等同于日费用已覆盖。</p>
+        <p style={{color:'var(--app-muted)',margin:0}}>来源依据：{data.source_window.basis==='cost-analysis-public-window-v1'?'腾讯云成本分析公开时间窗说明':data.source_window.basis}。月覆盖保留月粒度，不等同于单日费用已覆盖。</p>
         <div style={{display:'flex',justifyContent:'space-between',gap:8,flexWrap:'wrap'}}><Button icon={<ReloadOutlined />} aria-label="刷新历史状态" onClick={history.reload}>刷新</Button><Input.Search aria-label="搜索缺失期间或原因" placeholder="搜索缺失期间或原因" value={search} onChange={event=>{setSearch(event.target.value);setPage(1);}} style={{maxWidth:320}} /></div>
         <TencentCostTableCard<HistoryGap> title="已探测缺口" rowKey={row=>`${row.granularity}:${row.period_key}`} columns={columns} dataSource={gaps} scroll={{x:1000}} locale={{emptyText:'暂无已探测失败缺口'}} pagination={{current:Math.min(page,Math.max(1,Math.ceil(gaps.length/10))),pageSize:10,onChange:setPage,showSizeChanger:false}} onChange={sorting.onChange} />
         <p style={{margin:0}}>尚未探测 {data.unexplored.length} 个期间{data.unexplored.length ? `：${data.unexplored.slice(0,12).map(periodName).join('、')}${data.unexplored.length>12?'……':''}`:''}</p>

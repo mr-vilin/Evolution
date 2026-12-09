@@ -94,11 +94,10 @@ function DashboardPanel({account}: {account:TencentAccount}) {
     const bill = bills.get(month);
     const complete = month <= currentMonth && Boolean(bill?.coverage_complete && bill.source_granularity !== 'day');
     return {month, complete, suffix:month > currentMonth ? '（未统计）' :
-      !complete ? '（有缺口）' : bill?.reconciliation_status === 'collected' ? '（已采集）' : ''};
+      !complete ? '（有缺口）' : bill?.reconciliation_status === 'collected' ? '（未核对）' : ''};
   }) : [];
   const sort = useTencentSort<CostProduct>({total:row => decimalValue(row.total),
-    ...Object.fromEntries(tableMonths.map(({month, complete}) =>
-      [month, (row:CostProduct) => complete ? decimalValue(row.amounts[month]) : 0n])),
+    ...Object.fromEntries(tableMonths.map(({month}) => [month, (row:CostProduct) => decimalValue(row.amounts[month])])),
   }, () => setPage(1));
   const rows = sort.rows((detailData?.products ?? []).filter(row =>
     row.source_name.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
@@ -106,7 +105,7 @@ function DashboardPanel({account}: {account:TencentAccount}) {
     {key:'name', title:'产品名称', dataIndex:'source_name', fixed:'left', width:200, ellipsis:true},
     ...tableMonths.map(({month, suffix, complete}) => ({key:month, ...sort.column(month), title:month + suffix, width:184, align:'right' as const,
       render:(_:unknown, row:CostProduct) => <div className="tencent-cost-table-cell">
-        <span>{costAmount(complete ? row.amounts[month] : 0n, currency)}</span>
+        <span>{costAmount(row.amounts[month], currency)}</span>
         {complete && <TencentCostChangeTag value={row.comparisons?.[month]?.mom} />}
       </div>})),
     {key:'total', ...sort.column('total'), title:'已采集小计（元）', dataIndex:'total', align:'right', width:180,

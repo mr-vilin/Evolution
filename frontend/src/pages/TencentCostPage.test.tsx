@@ -1,13 +1,127 @@
 import '@testing-library/jest-dom/vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { App, ConfigProvider } from 'antd';
+import { App, ConfigProvider, theme } from 'antd';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { TencentCostPage } from './TencentCostPage';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sessionStorage.clear();
+});
+
+it('核对确认可取消，补采提交后返回任务列表', async () => {
+  vi.setSystemTime(new Date('2026-12-08T04:00:00Z'));
+  const submissions: Array<{path:string; month:string}> = [];
+  let fillAccepted = false;
+  const month = '2026-11';
+  const result = {month, total:'100.00000000', status:'complete', coverage_complete:true,
+    reconciliation_status:'collected', mom:{value:'10.0'}, yoy:{value:'-15.0'}};
+  const days = Array.from({length:30}, (_, i) => ({date:`${month}-${String(i + 1).padStart(2, '0')}`,
+    total:['100.00000000', '120.00000000', null, '0.00000000', '121.00000000'][i] ?? (i === 2 ? null : '100.00000000'),
+    future:false, average_level:i === 2 ? null : i === 1 ? 'within_20_percent' : i === 4 ? 'over_20_percent' : 'within_average'}));
+  const missing_dates = [days[2].date];
+  vi.stubGlobal('fetch', vi.fn(async (path:string, options?:RequestInit) => {
+    let data: unknown;
+    if (options?.method === 'POST') {
+      submissions.push({path, month:JSON.parse(String(options.body)).month});
+      fillAccepted = path.endsWith('/collection-daily-fills');
+      data = {id:fillAccepted ? '12' : '11'};
+    } else if (path.endsWith('/accounts')) data = [{id:'1', alias:'主账号', uin:'10001', is_enabled:true}];
+    else if (path.endsWith('/cost-config')) data = {is_enabled:true, revision:2, reconcile_day:3, latest_eligible_month:month};
+    else if (path.includes('/cost-dashboard')) data = {months:[result]};
+    else if (path.endsWith('/cost-calendar/' + month)) data = {days, currency:'CNY', missing_dates, fillable_dates:missing_dates,
+      daily_average:'100.00000000', differs_from_reconciled:true, reconciliation_difference:'-36.50000000'};
+    else if (path.includes('/cost-jobs?')) data = fillAccepted ? [{id:'12', month, task_type:'daily_fill', status:'pending'}] : [];
+    return new Response(JSON.stringify({data, meta:{total:fillAccepted ? 1 : 0}}));
+  }));
+
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  fireEvent.click(await screen.findByText(/^核\s*对$/, {selector:'button span'}, {timeout:5000}));
+  const checkPrompt = screen.getByText(`是否生成 ${month} 的手工核对任务？`);
+  const check = within(checkPrompt.closest<HTMLElement>('[role="dialog"]')!);
+  expect(checkPrompt).toBeInTheDocument();
+  expect(submissions).toEqual([]);
+  fireEvent.click(check.getByText(/取\s*消/, {selector:'button span'}));
+  expect(screen.getByText(/↑ 10\.00%/)).toHaveClass('ant-tag-error');
+  expect(screen.getByText(/↓ 15\.00%/)).toHaveClass('ant-tag-success');
+
+  fireEvent.click(screen.getByText('查看详情', {selector:'button span'}));
+  const calendar = await screen.findByLabelText(`${month} 单日费用日历`);
+  expect(calendar.children).toHaveLength(49);
+  expect([...calendar.children].slice(-6).every(cell => cell.getAttribute('aria-hidden') === 'true' && !cell.textContent)).toBe(true);
+  const tokens = theme.getDesignToken();
+  const cellFor = (day:string) => within(within(calendar).getByLabelText(`${month}-${day}`));
+  expect(cellFor('01').getByText('¥100.00').parentElement).toHaveStyle({backgroundColor:tokens.colorSuccessBg});
+  expect(cellFor('02').getByText('¥120.00').parentElement).toHaveStyle({backgroundColor:tokens.colorWarningBg});
+  expect(cellFor('03').getByText('-').parentElement).toHaveStyle({backgroundColor:tokens.colorFillSecondary});
+  expect(cellFor('04').getByText('¥0.00').parentElement).toHaveStyle({backgroundColor:tokens.colorSuccessBg});
+  expect(cellFor('05').getByText('¥121.00').parentElement).toHaveStyle({backgroundColor:tokens.colorErrorBg});
+  expect(screen.getByText('日均费用：¥100.00')).toBeInTheDocument();
+  expect(screen.getByText('单日费用合计与已核对的整月金额不一致，差额 −36.50 元')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('补采单日费用', {selector:'button span'}));
+  const fillPrompt = screen.getByText(`是否补采 ${month} 缺失的单日费用？`);
+  const fill = within(fillPrompt.closest<HTMLElement>('[role="dialog"]')!);
+  expect(fillPrompt).toBeInTheDocument();
+  expect(submissions).toEqual([]);
+  fireEvent.click(fill.getByText('开始补采', {selector:'button span'}));
+  expect(await screen.findByText('等待执行')).toBeInTheDocument();
+  expect(submissions).toEqual([{path:'/admin/api/tencent/accounts/1/collection-daily-fills', month}]);
+  expect(screen.queryByText('采集任务详情')).toBeNull();
+});
+
+it.each([true, false])('核对提交不打开详情，状态更新后解除禁用（核对成功：%s）', async succeeded => {
+  vi.setSystemTime(new Date('2026-12-08T04:00:00Z'));
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const intervals = vi.spyOn(window, 'setInterval');
+  const month = '2026-11';
+  let submitted = false;
+  let finished = false;
+  let activeReads = 0;
+  const fetchMock = vi.fn(async (path:string, options?:RequestInit) => {
+    let data: unknown = [];
+    if (path.endsWith('/accounts')) data = [{id:'1', alias:'主账号', uin:'10001', is_enabled:true}];
+    if (path.endsWith('/cost-config')) data = {is_enabled:true, revision:2, reconcile_day:3, latest_eligible_month:month};
+    if (path.endsWith('/collection-reconciliations') && options?.method === 'POST') {
+      submitted = true;
+      data = {id:'11', month, task_type:'reconcile', status:'pending'};
+    }
+    if (path.includes('/cost-dashboard')) {
+      const active = submitted && !finished;
+      if (active) activeReads++;
+      data = {months:[{month, total:'100.00000000', status:'complete', coverage_complete:true,
+        reconciling:active, reconciliation_status:finished && succeeded ? 'reconciled' : 'collected',
+        mom:{value:null}, yoy:{value:null}}]};
+    }
+    return new Response(JSON.stringify({data, meta:{total:0}}));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const page = render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  fireEvent.click(await screen.findByText(/^核\s*对$/, {selector:'button span'}, {timeout:5000}));
+  const prompt = screen.getByText(`是否生成 ${month} 的手工核对任务？`);
+  fireEvent.click(within(prompt.closest<HTMLElement>('[role="dialog"]')!).getByText(/确\s*定/, {selector:'button span'}));
+  const pendingButton = await screen.findByText('核对中', {selector:'button span'});
+  expect(pendingButton.closest('button')).toBeDisabled();
+  expect(screen.queryByText('采集任务详情')).toBeNull();
+  expect(fetchMock.mock.calls.filter(([path]) => path.endsWith('/cost-jobs/11'))).toHaveLength(0);
+  await waitFor(() => expect(activeReads).toBeGreaterThan(0));
+
+  page.unmount();
+  intervals.mockClear();
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  expect((await screen.findByText('核对中', {selector:'button span'})).closest('button')).toBeDisabled();
+  const refreshCoverage = intervals.mock.calls.filter(([, delay]) => delay === 10000).at(-1)?.[0];
+  expect(refreshCoverage).toBeTypeOf('function');
+  finished = true;
+  act(() => refreshCoverage?.());
+  if (succeeded) {
+    expect(await screen.findByText('已核对')).toBeInTheDocument();
+    expect(screen.queryByText(/^核\s*对$/, {selector:'button span'})).toBeNull();
+  } else {
+    expect((await screen.findByText(/^核\s*对$/, {selector:'button span'})).closest('button')).toBeEnabled();
+  }
+  expect(screen.queryByText('核对中')).toBeNull();
 });
 
 it('采集结果展示核对零差额、缺账差额、具体原因和空值', async () => {

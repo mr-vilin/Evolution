@@ -1,4 +1,4 @@
-"""按日费用日历。核对账单的金额与日费用回执分别读取。"""
+"""按单日费用日历。核对账单的金额与单日费用回执分别读取。"""
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 
@@ -74,34 +74,44 @@ def daily_totals(db, account_id, currency, start, end):
 
 def read_calendar(db, account_id, month, now, currency='CNY'):
     start, end, current = calendar_month(month, now)
-    last = end - timedelta(days=1)
+    last_date = (end - timedelta(days=1)).isoformat()
     previous_date = (start - timedelta(days=1)).isoformat()
-    totals = daily_totals(db, account_id, currency, previous_date, last.isoformat())
+    totals = daily_totals(db, account_id, currency, previous_date, last_date)
     month_bill = db.scalar(select(TencentCostPeriod).where(
         TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == currency,
         TencentCostPeriod.period_key == month, TencentCostPeriod.granularity == 'month',
     ))
     source_start = window(now)['day_start']
     days, missing = [], []
-    subtotal = Decimal(0)
+    first_date = start.isoformat()
+    month_amounts = [amount for day, (amount, _) in totals.items() if first_date <= day <= last_date]
+    recorded_days = len(month_amounts)
     with localcontext() as ctx:
         ctx.prec = 64
+        subtotal = sum(month_amounts, Decimal(0))
+        average = subtotal / recorded_days if recorded_days else None
+        upper_delta = abs(subtotal) * Decimal('0.2')
         for index in range((end - start).days):
             day = start + timedelta(days=index)
             day_key = day.isoformat()
             amount, source = totals.get(day_key, (None, None))
             previous, _ = totals.get((day - timedelta(days=1)).isoformat(), (None, None))
             trend = None
+            average_level = None
             if amount is not None:
-                subtotal += amount
+                # 交叉相乘，直接按未舍入的日均值和 20% 边界分类。
+                delta = amount * recorded_days - subtotal
+                average_level = 'within_average' if delta <= 0 else 'within_20_percent' if delta <= upper_delta else 'over_20_percent'
                 if previous not in (None, 0) and amount != previous:
                     trend = 'up' if amount > previous else 'down'
             elif day < current:
                 missing.append(day_key)
             days.append({'date': day_key, 'total': None if amount is None else format(amount, '.8f'),
-                         'source': source, 'trend': trend, 'future': day >= current})
-    reconciled_total = (month_bill.total if month_bill and complete_basis(month_bill.coverage)
-                        and month_bill.coverage.get('reconciled') else None)
+                         'source': source, 'trend': trend, 'average_level': average_level, 'future': day >= current})
+        difference = (subtotal - month_bill.total if month_bill and complete_basis(month_bill.coverage)
+                      and month_bill.coverage.get('reconciled') else None)
     return {'month': month, 'currency': currency, 'days': days, 'missing_dates': missing,
             'fillable_dates': [day for day in missing if day >= source_start],
-            'differs_from_reconciled': reconciled_total is not None and subtotal != reconciled_total}
+            'daily_average': format(average, '.8f') if average is not None else None,
+            'differs_from_reconciled': difference is not None and difference != 0,
+            'reconciliation_difference': format(difference, '.8f') if difference is not None else None}

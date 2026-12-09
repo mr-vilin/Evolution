@@ -13,6 +13,7 @@ from .errors import TencentError
 
 AUTOMATIC = ('daily', 'monthly')
 ACTIVE = ('pending', 'retry_wait', 'running')
+RECONCILIATION_TASK_TYPES = ('monthly', 'reconcile')
 STOP_REASON = 'TENCENT_COLLECTION_DISABLED'
 
 
@@ -21,7 +22,7 @@ def pending_reconciliation(db, config_id, epoch, month):
         TencentSyncJob.config_id == config_id, TencentSyncJob.dataset_epoch == epoch,
         TencentSyncJob.kind == 'period', TencentSyncJob.month == month,
         TencentSyncJob.status.in_(ACTIVE),
-        or_(TencentSyncJob.task_type.in_(('monthly', 'reconcile')),
+        or_(TencentSyncJob.task_type.in_(RECONCILIATION_TASK_TYPES),
             TencentSyncJob.snapshot['retries_reconciliation'].as_boolean() == true()),
     ).order_by(TencentSyncJob.id).limit(1).with_for_update())
 

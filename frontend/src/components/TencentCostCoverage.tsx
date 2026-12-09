@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Space, Table, Tag } from 'antd';
+import { Alert, Button, Card, Modal, Space, Table, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import type { TableColumnsType } from 'antd';
 import { ResourceState } from './ResourceState';
@@ -15,18 +15,20 @@ function change(value: Change) {
   if (value.value === null) return <Tag title={costChangeReasons[value.reason ?? ''] ?? '暂不可比'}>-</Tag>;
   const rate = Number(value.value);
   const percent = Math.abs(rate).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
-  return <Tag color={rate > 0 ? 'success' : rate < 0 ? 'error' : 'default'}>
+  return <Tag color={rate > 0 ? 'error' : rate < 0 ? 'success' : 'default'}>
     {rate > 0 ? '↑ ' : rate < 0 ? '↓ ' : ''}{percent}%
   </Tag>;
 }
 
-export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jobsRevision, onJob}: {
-  accountId:string; latestEligibleMonth?:string; canEdit:boolean; jobsRevision:string; onJob:(id:string)=>void;
+export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jobsRevision, onReconcile, onDailyFill}: {
+  accountId:string; latestEligibleMonth?:string; canEdit:boolean; jobsRevision:string; onReconcile:()=>void; onDailyFill:()=>void;
 }) {
   const current = currentCostMonth();
   const [range, setRange] = useState<CostMonthRange>(() => [current.startOf('year'), current.month(11)]);
   const [calendar, setCalendar] = useState<string | null>(null);
+  const [reconcileMonth, setReconcileMonth] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [submittedMonths, setSubmittedMonths] = useState<string[]>([]);
   const [error, setError] = useState('');
   const keys = useRef(new Map<string,string>());
   const [start, end] = range.map(month => month.format('YYYY-MM'));
@@ -34,14 +36,34 @@ export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jo
   const base = `/admin/api/tencent/accounts/${accountId}`;
   const result = useResource<CostDashboard>(start <= currentMonth ? base + '/cost-dashboard' +
     query({start_month:start, end_month:end > currentMonth ? currentMonth : end, currency:'CNY', view:'coverage'}) : null, true);
+  const reloadCoverage = result.reload;
+  const coverage = result.data;
+  const reconcilingMonths = new Set(submittedMonths);
+  for (const row of coverage?.months ?? []) {
+    if (row.reconciling) reconcilingMonths.add(row.month);
+  }
+  const pollCoverage = [...reconcilingMonths].some(month => month >= start && month <= end);
   const lastRevision = useRef(jobsRevision);
   useEffect(() => {
     if (lastRevision.current !== jobsRevision) {
       lastRevision.current = jobsRevision;
-      result.reload();
+      reloadCoverage();
     }
-  }, [jobsRevision, result.reload]);
-  const rows = [...(result.data?.months ?? [])];
+  }, [jobsRevision, reloadCoverage]);
+  useEffect(() => {
+    if (!coverage?.months) return;
+    const refreshedMonths = new Set(coverage.months.map(row => row.month));
+    setSubmittedMonths(previous => previous.some(month => refreshedMonths.has(month))
+      ? previous.filter(month => !refreshedMonths.has(month)) : previous);
+  }, [coverage]);
+  useEffect(() => {
+    if (!pollCoverage) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') reloadCoverage();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [pollCoverage, reloadCoverage]);
+  const rows = [...(coverage?.months ?? [])];
   for (let month = current.add(1, 'month'); month.format('YYYY-MM') <= end; month = month.add(1, 'month')) {
     const value = month.format('YYYY-MM');
     if (value < start) continue;
@@ -53,16 +75,19 @@ export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jo
     due: row => timeValue(row.due_date ? row.due_date + 'T00:00:00+08:00' : null), success: row => timeValue(row.latest_success_at),
   });
   async function reconcile(month:string) {
-    if (busy) return;
+    if (busy || !canEdit || reconcilingMonths.has(month)) return;
     const key = keys.current.get(month) ?? crypto.randomUUID();
     keys.current.set(month, key);
     setBusy(month);
     setError('');
     try {
-      const result = await request<CostJob>(base + '/collection-reconciliations', {
+      const accepted = await request<CostJob>(base + '/collection-reconciliations', {
         method:'POST', body:{month, idempotency_key:key}});
+      if (!accepted.data.finished_at) setSubmittedMonths(previous => [...previous, month]);
       keys.current.delete(month);
-      onJob(result.data.id);
+      setReconcileMonth(null);
+      reloadCoverage();
+      onReconcile();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '核对任务提交失败');
     } finally {
@@ -93,9 +118,10 @@ export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jo
     {key:'success', ...sort.column('success'), title:'最近成功', dataIndex:'latest_success_at', width:184,
       render:value => <TencentTime value={value} />},
     {key:'actions', title:'操作', fixed:'right', width:170, render:(_,row) => row.status === 'future' ? '-' : <Space wrap>
-      {canEdit && row.reconciliation_status === 'collected' && row.coverage_complete && latestEligibleMonth && row.month <= latestEligibleMonth &&
-        <Button type="link" size="small" loading={busy === row.month} disabled={Boolean(busy && busy !== row.month)}
-          onClick={() => void reconcile(row.month)}>核对</Button>}
+      {canEdit && (busy === row.month || reconcilingMonths.has(row.month)) ? <Button type="link" size="small" disabled>核对中</Button> :
+        canEdit && row.reconciliation_status === 'collected' && row.coverage_complete && latestEligibleMonth && row.month <= latestEligibleMonth &&
+        <Button type="link" size="small" disabled={Boolean(busy)}
+          onClick={() => {setError(''); setReconcileMonth(row.month);}}>核对</Button>}
       <Button type="link" size="small" onClick={() => setCalendar(row.month)}>查看详情</Button>
     </Space>},
   ];
@@ -104,12 +130,18 @@ export function TencentCostCoverage({accountId, latestEligibleMonth, canEdit, jo
       <TencentCostMonthRange value={range} onChange={setRange} max={current.month(11)} />
       <Button icon={<ReloadOutlined />} aria-label="刷新账月覆盖" onClick={result.reload}>刷新</Button>
     </Space>}>
-      {error && <Alert type="error" showIcon title={error} />}
       {result.error && <ResourceState {...result}>{null}</ResourceState>}
       <Table<CostMonth> rowKey="month" columns={columns} dataSource={sort.rows(rows)} loading={result.loading}
         onChange={sort.onChange} pagination={false} scroll={{x:1400}} />
     </Card>
+    <Modal centered open={Boolean(reconcileMonth)} title="确认生成手工核对任务"
+      okText="确定" cancelText="取消" confirmLoading={Boolean(busy)} okButtonProps={{disabled:!canEdit}}
+      closable={!busy} mask={{closable:!busy}} keyboard={!busy} cancelButtonProps={{disabled:Boolean(busy)}}
+      onCancel={() => {if (!busy) setReconcileMonth(null);}} onOk={() => reconcileMonth && void reconcile(reconcileMonth)}>
+      <p>是否生成 {reconcileMonth} 的手工核对任务？</p>
+      {error && <Alert type="error" showIcon title={error} />}
+    </Modal>
     {calendar && <TencentCostCalendar key={calendar} base={base} month={calendar} canEdit={canEdit}
-      onClose={() => setCalendar(null)} onJob={id => {setCalendar(null); onJob(id);}} />}
+      onClose={() => setCalendar(null)} onFill={() => {setCalendar(null); onDailyFill();}} />}
   </>;
 }

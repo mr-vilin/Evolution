@@ -42,12 +42,18 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
   const writable=Boolean(current && account.is_enabled && !busy && !config.loading);
   const jobsRevision = jobs.data?.map(job => [job.id, job.status, job.finished_at].join(':')).join('|') ?? '';
   const reloadJobs = jobs.reload;
+  const reloadDetail = detail.reload;
+  const dailyFillInProgress = detail.data?.task_type === 'daily_fill' && detail.data.kind === 'batch' &&
+    !detail.data.finished_at && ['pending', 'running', 'partial_failed'].includes(detail.data.status);
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') reloadJobs();
+      if (document.visibilityState === 'visible') {
+        reloadJobs();
+        if (dailyFillInProgress) reloadDetail();
+      }
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [reloadJobs]);
+  }, [reloadJobs, reloadDetail, dailyFillInProgress]);
   useEffect(()=>{
     if (jobs.data && typeof jobs.meta.total==='number') {
       const lastPage=Math.max(1,Math.ceil(jobs.meta.total/10));
@@ -84,7 +90,7 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
     {key:'period',title:'采集日期',width:160,render:(_,job)=>job.period_key ?? job.month ?? '-'},
     {key:'status',title:'状态',width:180,render:(_,job)=>costStatusTag(job.display_status ?? job.status)},
     {key:'result',title:'执行结果',width:260,render:(_,job)=>collectionResult(job)},
-    {key:'time',title:'执行时间',width:180,render:(_,job)=><TencentTime value={job.latest_started_at} />},
+    {key:'time',title:'执行时间',width:180,render:(_,job)=><TencentTime value={job.batch_started_at ?? job.latest_started_at} />},
     {key:'detail',title:'操作',fixed:'right',width:96,render:(_,job)=><Button type="link" onClick={()=>setJobId(job.id)}>详情</Button>},
   ];
   return <Space orientation="vertical" size={24} style={{width:'100%'}}>
@@ -146,10 +152,13 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
     </Modal>
     <TencentCostCoverage accountId={account.id} latestEligibleMonth={current?.latest_eligible_month}
       canEdit={Boolean(current && account.is_enabled)} jobsRevision={jobsRevision}
-      onJob={id => {setJobId(id); jobs.reload();}} />
+      onReconcile={() => {jobs.reload(); message.success('核对任务已提交');}}
+      onDailyFill={() => {jobs.reload(); message.success('补采任务已提交，可在采集任务中查看进度');}} />
     <Modal centered title={<Space size={8} wrap><span>采集任务详情</span>{jobId && <CopyValue value={jobId} label="任务 ID" />}</Space>} open={Boolean(jobId)} width={1140} footer={null}
       styles={{header:{borderBottom:`1px solid ${token.colorBorderSecondary}`,paddingBottom:16,marginBottom:16}}} onCancel={()=>setJobId(null)}>
-      <ResourceState {...detail}>{detail.data && <TencentCostJobDetail key={jobId} job={detail.data} account={account} canRerun={account.is_enabled}
+      {detail.data && detail.error && <Alert type="error" showIcon title="刷新任务详情失败" description={detail.error.message} />}
+      <ResourceState {...detail} loading={!detail.data && detail.loading} error={detail.data ? null : detail.error}>
+        {detail.data && <TencentCostJobDetail key={jobId} job={detail.data} account={account} canRerun={account.is_enabled}
         onRerun={id=>{setJobId(id);jobs.reload();}} />}</ResourceState>
     </Modal>
   </Space>;

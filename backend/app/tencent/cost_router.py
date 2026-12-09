@@ -1,4 +1,5 @@
 """腾讯云日/月期间的可靠受理和一致查询接口。"""
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 import hashlib
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, func, and_, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased, load_only
 from app.config import get_settings
 from app.dependencies import get_runtime
 from app.persistence.models import (TencentAccount, TencentSyncConfig, TencentSyncJob,
@@ -336,7 +338,9 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
     return {'data': {**result, 'status_url': location}, 'meta': {}}
 
 
-@router.get('/cost-jobs/{job_id}', operation_id='tencent_cost_job_get')
+@router.get('/cost-jobs/{job_id}', operation_id='tencent_cost_job_get',
+    description='补采单日费用批次的执行次数汇总本批次单日尝试，首次执行时间取同账月至本批次的最早单日补采时间，'
+                'batch_started_at 为本批次最早单日执行时间。')
 def get_job(job_id: int, request: Request, identity=Depends(require_action('tencent.job.read')), runtime=Depends(get_runtime)):
     with runtime.sessions() as db:
         require_dataset(db)
@@ -349,10 +353,33 @@ def get_job(job_id: int, request: Request, identity=Depends(require_action('tenc
             TencentSyncJob.parent_job_id == job.id,
         ).order_by(TencentSyncJob.id))) if job.kind == 'batch' else []
         extra = {}
+        child_data = [job_data(child) for child in children]
         if job.kind == 'batch' and job.task_type == 'daily_fill':
             confirmed = {child.snapshot['period_key'] for child in children if child.status == 'succeeded'}
             extra['missing_daily_dates'] = sorted(set(job.snapshot['missing_daily_dates']) - confirmed)
-        return {'data': {**job_data(job, previous.status if previous else None), **execution_summary(attempts), **extra, 'executor_name':job_executor_name(db, job), 'children':[job_data(row) for row in children], 'attempts': [{'id':str(row.id), 'attempt_no':row.attempt_no,
+            if children:
+                attempts_by_child = defaultdict(list)
+                child_attempts = db.scalars(select(TencentSyncAttempt).options(load_only(
+                    TencentSyncAttempt.job_id, TencentSyncAttempt.attempt_no, TencentSyncAttempt.status,
+                    TencentSyncAttempt.error_code, TencentSyncAttempt.started_at, TencentSyncAttempt.finished_at,
+                    TencentSyncAttempt.execution_output,
+                )).where(TencentSyncAttempt.job_id.in_([child.id for child in children]))
+                    .order_by(TencentSyncAttempt.job_id, TencentSyncAttempt.attempt_no))
+                for attempt in child_attempts:
+                    attempts_by_child[attempt.job_id].append(attempt)
+                for child, summary in zip(children, child_data):
+                    summary.update(execution_summary(attempts_by_child[child.id]))
+            batch_started_at = min((child['first_started_at'] for child in child_data if child['first_started_at']), default=None)
+            batch = aliased(TencentSyncJob)
+            first_started_at = db.scalar(select(func.min(TencentSyncAttempt.started_at))
+                .join(TencentSyncJob, TencentSyncAttempt.job_id == TencentSyncJob.id)
+                .join(batch, TencentSyncJob.parent_job_id == batch.id)
+                .where(batch.config_id == job.config_id, batch.dataset_epoch == job.dataset_epoch,
+                       batch.month == job.month, batch.kind == 'batch', batch.task_type == 'daily_fill',
+                       batch.snapshot['currency'].as_string() == job.snapshot['currency'], batch.id <= job.id))
+            extra.update(attempt_count=sum(child['attempt_count'] for child in child_data),
+                         first_started_at=utc_datetime(first_started_at), batch_started_at=batch_started_at)
+        return {'data': {**job_data(job, previous.status if previous else None), **execution_summary(attempts), **extra, 'executor_name':job_executor_name(db, job), 'children':child_data, 'attempts': [{'id':str(row.id), 'attempt_no':row.attempt_no,
             'status':row.status, 'execution_input':row.execution_input, 'execution_output':row.execution_output,
             'reconciliation':reconciliation_data(row.execution_output),
             'return_state':row.return_state,
@@ -370,7 +397,6 @@ def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_s
     identity=Depends(require_action('tencent.job.read')), runtime=Depends(get_runtime)):
     with runtime.sessions() as db:
         request.state.tencent_target=readable_account(db, account_id).uin
-        from sqlalchemy.orm import aliased
         previous = aliased(TencentSyncJob)
         stmt=select(TencentSyncJob,previous.status).outerjoin(previous,previous.id==TencentSyncJob.predecessor_id).where(TencentSyncJob.account_id==account_id)
         if collection:
@@ -413,11 +439,18 @@ def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_s
                                            TencentSyncAttempt.attempt_no == latest_numbers.c.number))
             )
             latest_by_job = {attempt.job_id: attempt_summary(attempt) for attempt in attempts}
+        fill_ids = [job.id for job, _ in rows if job.kind == 'batch' and job.task_type == 'daily_fill']
+        batch_starts = dict(db.execute(select(TencentSyncJob.parent_job_id, func.min(TencentSyncAttempt.started_at))
+            .join(TencentSyncAttempt, TencentSyncAttempt.job_id == TencentSyncJob.id)
+            .where(TencentSyncJob.parent_job_id.in_(fill_ids)).group_by(TencentSyncJob.parent_job_id)).all()) if fill_ids else {}
         data = []
         for job, prior in rows:
             latest = latest_by_job.get(job.id)
-            data.append({**job_data(job, prior), 'latest_attempt': latest,
-                         'latest_started_at': latest['started_at'] if latest else None})
+            item = {**job_data(job, prior), 'latest_attempt': latest,
+                    'latest_started_at': latest['started_at'] if latest else None}
+            if job.id in batch_starts:
+                item['batch_started_at'] = utc_datetime(batch_starts[job.id])
+            data.append(item)
         return {'data': data, 'meta': {'page': page, 'page_size': page_size, 'total': total, 'limit': page_size}}
 
 
@@ -510,7 +543,9 @@ def create_reconciliation(account_id: int, body: CollectionMonthAction, request:
         return action_result(db, job, response)
 
 
-@router.get('/accounts/{account_id}/cost-calendar/{month}', operation_id='tencent_cost_calendar')
+@router.get('/accounts/{account_id}/cost-calendar/{month}', operation_id='tencent_cost_calendar',
+    description='daily_average 为本月有记录日期的日均费用。average_level 按未舍入日均值划分。'
+                'reconciliation_difference 为本月单日费用合计减已核对整月金额。金额以八位小数的元字符串表示。')
 def get_calendar(account_id: int, request: Request,
     month: str, identity=Depends(require_action('tencent.cost.read')), runtime=Depends(get_runtime)):
     if len(month) != 7 or not month.isascii() or not month[:4].isdigit() or month[4] != '-' or month[5:] not in {f'{n:02}' for n in range(1, 13)}:
@@ -596,7 +631,7 @@ def get_period(account_id: int, month: str, request: Request, identity=Depends(r
         request.state.tencent_target=readable_account(db, account_id).uin
         row = db.scalar(select(TencentCostPeriod).where(TencentCostPeriod.account_id==account_id, TencentCostPeriod.period_key==month, TencentCostPeriod.currency=='CNY'))
         if row is None and len(month)==7:
-            # 保留旧月份 URL：从原始日费用按同一看板口径聚合，不另存月副本。
+            # 保留旧月份 URL：从原始单日费用按同一看板口径聚合，不另存月副本。
             sources=db.scalars(select(TencentCostPeriod).where(TencentCostPeriod.account_id==account_id,
                 TencentCostPeriod.month==month,TencentCostPeriod.currency=='CNY',TencentCostPeriod.granularity=='day')
                 .order_by(TencentCostPeriod.period_key)).all()
