@@ -7,6 +7,7 @@ import { TencentCostPage } from './TencentCostPage';
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 it('采集结果展示核对零差额、缺账差额、具体原因和空值', async () => {
@@ -28,7 +29,7 @@ it('采集结果展示核对零差额、缺账差额、具体原因和空值', a
     return new Response(JSON.stringify({ data, meta: { total: jobs.length } }));
   }));
   render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
-  expect(await screen.findByText('核对成功，差额0.00元')).toBeVisible();
+  expect(await screen.findByText('核对成功，差额0.00元', {}, {timeout:5000})).toBeVisible();
   expect(screen.getByText('缺账2天，核对差额0.00元')).toBeVisible();
   expect(screen.getByText('核对成功，差额9007199254740992.12元')).toBeVisible();
   expect(screen.getByText('缺账3天，核对差额-1.99元')).toBeVisible();

@@ -100,6 +100,92 @@ def test_manual_month_range_when_auto_off_is_idempotent_and_serial(cost_http, mo
     assert all(month['reconciliation_status']=='collected' for month in view['months'])
 
 
+def test_manual_reconciliation_reuses_pending_task_and_publishes_month(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = datetime(2026, 12, 8, 4)
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now)
+    config = client.get(base + '/cost-config').json()['data']
+    assert client.put(base + '/cost-config', json={'revision': config['revision'], 'is_enabled': False}).status_code == 200
+    worker = TencentCostWorker(sessions, app.dependency_overrides[get_settings](), daily_transport, now=lambda: now)
+    month = {'start_month': '2026-11', 'end_month': '2026-11', 'idempotency_key': 'fetch-november'}
+    assert client.post(base + '/collection-months', json=month).status_code == 202
+    assert worker.run_once()
+    body = {'month': '2026-11', 'idempotency_key': 'check-november'}
+    url = base + '/collection-reconciliations'
+    first = client.post(url, json=body)
+    assert first.status_code == 202, first.text
+    job = first.json()['data']
+    assert job['task_type'] == 'reconcile'
+    assert client.post(url, json={**body, 'idempotency_key': 'second-click'}).json()['data']['id'] == job['id']
+    assert worker.run_once()
+    result = client.get('/admin/api/tencent/cost-jobs/' + job['id']).json()['data']
+    assert client.post(url, json={**body, 'idempotency_key': 'second-click'}).json()['data']['id'] == job['id']
+    assert client.post(url, json={**body, 'month':'2026-10', 'idempotency_key': 'second-click'}).status_code == 409
+    assert result['reconciliation']['previous_total'] == '12.00000000'
+    assert result['reconciliation']['total'] == '12.00000000'
+    assert result['reconciliation']['difference'] == '0.00000000'
+    snapshot = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11').json()['data']
+    assert snapshot['months'][0]['reconciliation_status'] == 'reconciled'
+
+
+def test_daily_calendar_restores_original_total_and_fills_gaps_without_changing_month(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = datetime(2026, 12, 8, 4)
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now)
+    config = client.get(base + '/cost-config').json()['data']
+    assert client.put(base + '/cost-config', json={'revision': config['revision'], 'is_enabled': False}).status_code == 200
+    queried = set()
+
+    def transport(credential, action, params):
+        if params.get('PeriodType') == 'day':
+            day = params['BeginTime'][:10]
+            queried.add(day)
+            if day == '2026-11-03':
+                return b'{"Response":{"Error":{"Code":"InvalidParameter"},"RequestId":"unavailable-date"}}'
+        return daily_transport(credential, action, params)
+
+    worker = TencentCostWorker(sessions, app.dependency_overrides[get_settings](), transport, now=lambda: now)
+    original = {'month': '2026-11', 'day': '2026-11-01', 'idempotency_key': 'original-day'}
+    assert client.post(base + '/cost-jobs', json=original).status_code == 202
+    assert worker.run_once()
+    month = {'start_month': '2026-11', 'end_month': '2026-11', 'idempotency_key': 'whole-month'}
+    assert client.post(base + '/collection-months', json=month).status_code == 202
+    assert worker.run_once()
+    assert client.post(base + '/collection-reconciliations',
+                       json={'month': '2026-11', 'idempotency_key': 'check-month'}).status_code == 202
+    assert worker.run_once()
+    calendar_url = base + '/cost-calendar/2026-11'
+    initial = client.get(calendar_url).json()['data']
+    assert initial['days'][0] == {'date': '2026-11-01', 'total': '12.00000000',
+                                 'source': 'restored', 'trend': None, 'future': False}
+    assert initial['fillable_dates'] == [f'2026-11-{day:02}' for day in range(2, 31)]
+    queried.clear()
+    url = base + '/collection-daily-fills'
+    fill = {'month': '2026-11', 'idempotency_key': 'fill-gaps'}
+    accepted = client.post(url, json=fill)
+    assert accepted.status_code == 202, accepted.text
+    parent_id = accepted.json()['data']['id']
+    assert client.post(url, json={**fill, 'idempotency_key': 'duplicate'}).json()['data']['id'] == parent_id
+    for _ in range(29):
+        assert worker.run_once()
+    assert queried == set(initial['fillable_dates'])
+    detail = client.get('/admin/api/tencent/cost-jobs/' + parent_id).json()['data']
+    assert detail['status'] == 'partial_failed'
+    assert detail['missing_daily_dates'] == ['2026-11-03']
+    assert client.post(url, json={**fill, 'idempotency_key': 'duplicate'}).json()['data']['id'] == parent_id
+    calendar = client.get(calendar_url).json()['data']
+    assert calendar['days'][1]['total'] == '12.00000000'
+    assert calendar['days'][1]['source'] == 'collected'
+    assert calendar['days'][2]['total'] is None
+    assert calendar['differs_from_reconciled'] is True
+    bill = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11').json()['data']['months'][0]
+    assert bill['total'] == '12.00000000'
+    assert bill['reconciliation_status'] == 'reconciled'
+    assert bill['status'] == 'complete'
+
+
 def test_changing_reconciliation_date_during_outage_uses_new_date(cost_http,monkeypatch):
     client,sessions,account=cost_http
     base=f"/admin/api/tencent/accounts/{account['id']}"

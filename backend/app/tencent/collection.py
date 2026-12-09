@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta, timezone
 import hashlib
 import uuid
 
-from sqlalchemy import func, select, true
+from sqlalchemy import func, or_, select, true
 
 from app.persistence.models import TencentCostPeriod, TencentSyncAttempt, TencentSyncJob
 from .cost_policy import effective_policy
@@ -14,6 +14,16 @@ from .errors import TencentError
 AUTOMATIC = ('daily', 'monthly')
 ACTIVE = ('pending', 'retry_wait', 'running')
 STOP_REASON = 'TENCENT_COLLECTION_DISABLED'
+
+
+def pending_reconciliation(db, config_id, epoch, month):
+    return db.scalar(select(TencentSyncJob).where(
+        TencentSyncJob.config_id == config_id, TencentSyncJob.dataset_epoch == epoch,
+        TencentSyncJob.kind == 'period', TencentSyncJob.month == month,
+        TencentSyncJob.status.in_(ACTIVE),
+        or_(TencentSyncJob.task_type.in_(('monthly', 'reconcile')),
+            TencentSyncJob.snapshot['retries_reconciliation'].as_boolean() == true()),
+    ).order_by(TencentSyncJob.id).limit(1).with_for_update())
 
 
 def month_point(day, reconcile_day):
@@ -77,6 +87,21 @@ def schedule(db, account, config, epoch, now, *, reset=False, reopen=False, skip
     point = local if cursor is None or reset else shanghai(cursor)
     first = True
     created = 0
+    finished = db.scalars(select(TencentSyncJob).where(
+        TencentSyncJob.config_id == config.id, TencentSyncJob.dataset_epoch == epoch,
+        TencentSyncJob.snapshot['deferred_automatic_reconciliation']['planned_at'].as_string().is_not(None),
+        TencentSyncJob.status.not_in(ACTIVE),
+    ).with_for_update())
+    for job in finished:
+        plan = job.snapshot['deferred_automatic_reconciliation']
+        if job.status != 'succeeded':
+            if pending_reconciliation(db, config.id, epoch, job.month):
+                continue
+            _, count = auto_job(db, account, config, epoch, 'monthly', job.month,
+                                datetime.fromisoformat(plan['planned_at']), now, predecessor=plan['predecessor_id'])
+            created += count
+        job.snapshot = {key: value for key, value in job.snapshot.items()
+                        if key != 'deferred_automatic_reconciliation'}
     # 每轮最多推进 64 个计划点，后续轮询从已提交游标继续。
     for _ in range(64):
         if point > local:
@@ -88,9 +113,17 @@ def schedule(db, account, config, epoch, now, *, reset=False, reopen=False, skip
         monthly = month_point(point.date(), config.reconcile_day)
         if (point == monthly or (first and monthly <= point)) and point.strftime('%Y-%m')!=skip_month:
             target = shifted(point.strftime('%Y-%m'), -1)
-            _, count = auto_job(db, account, config, epoch, 'monthly', target,
-                                point if point.date()>monthly.date() else monthly, now, predecessor=daily.id, reopen=reopen)
-            created += count
+            planned = point if point.date() > monthly.date() else monthly
+            existing = pending_reconciliation(db, config.id, epoch, target)
+            if existing is not None and existing.task_type != 'monthly':
+                if 'deferred_automatic_reconciliation' not in existing.snapshot:
+                    existing.snapshot = {**existing.snapshot, 'deferred_automatic_reconciliation': {
+                        'planned_at': planned.isoformat(), 'predecessor_id': daily.id,
+                    }}
+            else:
+                _, count = auto_job(db, account, config, epoch, 'monthly', target,
+                                    planned, now, predecessor=daily.id, reopen=reopen)
+                created += count
         if point < monthly and monthly.date() == point.date():
             point = monthly
         else:

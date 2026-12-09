@@ -18,6 +18,7 @@ from .credentials import load_credential
 from .errors import TencentError
 from .gateway import TencentGateway, sdk_transport
 from .cost_collector import collect_period, require_month_zero_window, CONTRACT, PERIOD_CONTRACT
+from .cost_calendar import daily_totals
 from .cost_router import utcnow
 from .cost_policy import effective_policy
 from .collection import AUTOMATIC, STOP_REASON
@@ -261,6 +262,10 @@ class TencentCostWorker:
             # 配置锁已由_config_gate持有；在其内统一校验整月范围，唯一键不足以防日/月重叠。
             key=claim.snapshot.get('period_key',job.month)
             granularity=claim.snapshot.get('granularity','month')
+            if job.task_type == 'daily_fill':
+                receipt = self._receipt(job, attempt, claim, now, candidate)
+                self._finish(db, config, job, attempt, receipt, now)
+                return receipt
             overlaps=list(db.scalars(select(TencentCostPeriod).where(TencentCostPeriod.account_id==job.account_id,
                 TencentCostPeriod.month==job.month,TencentCostPeriod.currency==claim.snapshot['currency']).with_for_update()))
             if granularity=='day' and any(p.granularity=='month' for p in overlaps):
@@ -268,7 +273,7 @@ class TencentCostWorker:
             reconciliation = None
             if granularity=='month':
                 previous_month = next((p for p in overlaps if p.granularity=='month'), None)
-                if job.task_type=='monthly' or claim.snapshot.get('retries_reconciliation'):
+                if job.task_type in {'monthly', 'reconcile'} or claim.snapshot.get('retries_reconciliation'):
                     expected = monthrange(int(job.month[:4]), int(job.month[5:]))[1]
                     missing = 0 if previous_month else expected-len(overlaps)
                     with localcontext() as ctx:
@@ -297,23 +302,36 @@ class TencentCostWorker:
                 db.execute(delete(TencentCostItem).where(TencentCostItem.period_id==period.id))
             for index, row in enumerate(candidate['rows'], 1):
                 db.add(TencentCostItem(period_id=period.id, row_no=index, **row))
-            receipt = {'contract':claim.snapshot['handler'], 'status':'committed', 'period_id':str(period.id), 'job_id':str(job.id),
-                'attempt_id':str(attempt.id), 'month':job.month, 'granularity':granularity, 'period_key':key, 'row_count':len(candidate['rows']),
-                'total':format(candidate['total'],'.8f'), 'currency':period.currency, 'request_ids':candidate['request_ids'],
-                'coverage':candidate['coverage'], 'committed_at':now.isoformat()+'Z'}
+            receipt = {**self._receipt(job, attempt, claim, now, candidate), 'period_id': str(period.id)}
             if reconciliation:
                 receipt['reconciliation']=reconciliation
-            # 处理器真实返回就是同事务提交回执；不在事务后补写成功历史。
-            attempt.execution_output, attempt.status, attempt.finished_at = receipt, 'succeeded', now
-            attempt.return_state='VALUE'
-            job.status, job.finished_at, job.commit_receipt = 'succeeded', now, receipt
-            job.error_code = None
             if granularity=='month':config.last_success_month = max(config.last_success_month or job.month,job.month)
-            config.owner, config.active_job_id, config.lease_expires_at = None, None, None
-            db.add(ChangeLog(object_type='tencent_cost_period', object_id=str(period.id), source='tencent_worker', actor=claim.snapshot['actor_id'] if claim.snapshot.get('execution_identity','').startswith('system-') else 'admin:'+claim.snapshot['actor_id'],
-                before_data=None, after_data={'status':'committed','job_id':str(job.id),'attempt_id':str(attempt.id),'row_count':len(candidate['rows']),'month':job.month}, committed_at=now))
-            refresh_batch(db,job.parent_job_id,now)
+            self._finish(db, config, job, attempt, receipt, now)
         return receipt
+
+    @staticmethod
+    def _receipt(job, attempt, claim, now, candidate):
+        return {'contract':claim.snapshot['handler'], 'status':'committed', 'job_id':str(job.id),
+                'attempt_id':str(attempt.id), 'month':job.month, 'granularity':claim.snapshot.get('granularity', 'month'),
+                'period_key':claim.snapshot.get('period_key', job.month), 'row_count':len(candidate['rows']),
+                'total':format(candidate['total'],'.8f'), 'currency':claim.snapshot['currency'],
+                'request_ids':candidate['request_ids'], 'coverage':candidate['coverage'], 'committed_at':now.isoformat()+'Z',
+                **({'already_available': True} if candidate.get('already_available') else {})}
+
+    @staticmethod
+    def _finish(db, config, job, attempt, receipt, now):
+        # 回执和业务结果同事务提交。日费用补采的回执本身即为日历使用的有效日金额。
+        attempt.execution_output, attempt.status, attempt.finished_at = receipt, 'succeeded', now
+        attempt.return_state = 'VALUE'
+        job.status, job.finished_at, job.commit_receipt, job.error_code = 'succeeded', now, receipt, None
+        config.owner, config.active_job_id, config.lease_expires_at = None, None, None
+        actor = job.snapshot['actor_id']
+        db.add(ChangeLog(object_type='tencent_cost_period' if 'period_id' in receipt else 'tencent_job',
+                         object_id=receipt.get('period_id', str(job.id)), source='tencent_worker',
+                         actor=actor if job.snapshot.get('execution_identity', '').startswith('system-') else 'admin:' + actor,
+                         before_data=None, after_data={'status':'committed', 'job_id':str(job.id),
+                           'attempt_id':str(attempt.id), 'row_count':receipt['row_count'], 'month':job.month}, committed_at=now))
+        refresh_batch(db, job.parent_job_id, now)
 
     def _fail(self, claim, code, evidence=None):
         with self.sessions.begin() as db:
@@ -381,6 +399,13 @@ class TencentCostWorker:
                 self._owned(config,job,attempt,claim,self.now())
                 account = db.get(TencentAccount, claim.snapshot['account_id'])
                 credential = load_credential(account, self.settings)
+            if claim.snapshot.get('task_type') == 'daily_fill':
+                day = claim.snapshot['period_key']
+                with self.sessions() as db:
+                    existing = daily_totals(db, claim.snapshot['account_id'], claim.snapshot['currency'], day, day).get(day)
+                if existing is not None:
+                    return self._publish(claim, {'total':existing[0], 'rows':[], 'coverage':{},
+                                                 'request_ids':[], 'already_available':True})
             gateway = TencentGateway(self.transport, self.sessions, claim.request_id)
             heartbeat_stop=threading.Event()
             heartbeat_error=[]

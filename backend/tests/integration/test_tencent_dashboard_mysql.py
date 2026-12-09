@@ -11,6 +11,65 @@ from test_tencent_accounts_mysql import tencent_http
 from test_tencent_cost_mysql import cost_http, enable_cost, run_job, wire
 
 
+def test_overview_metrics_and_product_comparisons_read_outside_chart_range(cost_http, monkeypatch):
+    from app.tencent import cost_dashboard
+
+    class NovemberClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 17, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cost_dashboard, 'datetime', NovemberClock)
+    client, sessions, account = cost_http
+    enable_cost(client, account)
+    for month in ('2025-10', '2026-09', '2026-10'):
+        assert run_job(client, sessions, account, f'overview-{month}', month=month)['status'] == 'succeeded'
+
+    base = f"/admin/api/tencent/accounts/{account['id']}/cost-dashboard"
+    response = client.get(base + '?start_month=2026-10&end_month=2026-10&view=overview')
+    assert response.status_code == 200, response.text
+    data = response.json()['data']
+    metrics = data['metrics']
+    assert metrics['year']['total'] == '24.00000000'
+    assert metrics['year']['monthly_average'] == '12.00000000'
+    assert metrics['year']['yoy']['value'] is None
+    assert metrics['last_month']['total'] == '12.00000000'
+    assert metrics['last_month']['daily_average'] == '0.38709677'
+    assert metrics['last_month']['daily_average_mom']['value'] == '-3.225806'
+    assert metrics['current_month']['total'] is None
+    assert metrics['current_month']['missing_days'] == 16
+    assert metrics['product_count']['count'] == 2
+    assert metrics['product_count']['yoy']['value'] == '0.000000'
+    assert metrics['product_count']['top_products'] == [
+        {'name': '样例产品甲', 'share': '102.880658'},
+        {'name': '样例产品乙', 'share': '-2.880658'},
+    ]
+    assert len(data['months']) == 1
+    assert {product['comparisons']['2026-10']['mom']['value'] for product in data['products']} == {'0.000000'}
+
+
+def test_january_indicators_use_last_december_and_its_year_ago_comparison(cost_http, monkeypatch):
+    from app.tencent import cost_dashboard
+
+    class JanuaryClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 17, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cost_dashboard, 'datetime', JanuaryClock)
+    client, sessions, account = cost_http
+    enable_cost(client, account)
+    for month in ('2024-12', '2025-12'):
+        assert run_job(client, sessions, account, f'january-{month}', month=month)['status'] == 'succeeded'
+    base = f"/admin/api/tencent/accounts/{account['id']}/cost-dashboard"
+    response = client.get(base + '?start_month=2026-01&end_month=2026-01&view=overview')
+    assert response.status_code == 200, response.text
+    metrics = response.json()['data']['metrics']
+    assert metrics['year']['total'] is None
+    assert metrics['last_month']['yoy']['value'] == '0.000000'
+    assert metrics['product_count']['yoy']['value'] == '0.000000'
+
+
 def test_single_month_with_varying_filter_options_reconciles_dashboard_and_csv(cost_http):
     client, sessions, account = cost_http
     enable_cost(client, account)
@@ -163,6 +222,7 @@ def test_confirmed_zero_and_missing_month_stay_distinct_in_dashboard_export_and_
         result['TotalDetail']['Total'] = '0.00000000'
         result['TotalDetail']['TimeDetail'][0]['Money'] = '0.00000000'
         return json.dumps({'Response': result}).encode()
+    assert run_job(client, sessions, account, 'nonzero-july', month='2026-07')['status'] == 'succeeded'
     assert run_job(client, sessions, account, 'zero-august', month='2026-08', transport=zero)['status'] == 'succeeded'
     assert run_job(client, sessions, account, 'nonzero-september', month='2026-09')['status'] == 'succeeded'
     path = f"/admin/api/tencent/accounts/{account['id']}"
@@ -170,6 +230,11 @@ def test_confirmed_zero_and_missing_month_stay_distinct_in_dashboard_export_and_
     assert data['months'][0]['total'] == '0.00000000'
     assert data['months'][1]['mom'] == {'value': None, 'reason': 'zero_denominator'}
     assert data['months'][2]['total'] is None
+    overview = client.get(path + '/cost-dashboard?start_month=2026-08&end_month=2026-10&view=overview').json()['data']
+    product = next(row for row in overview['products'] if row['business_code'] == 'p_synthetic_a')
+    assert product['amounts']['2026-08'] == '0.00000000'
+    assert product['comparisons']['2026-08']['mom'] == {'value': '-100.000000', 'reason': None}
+    assert '2026-10' not in product['comparisons']
     response = client.get(path + '/cost-export?start_month=2026-08&end_month=2026-10')
     rows = list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
     august = [row for row in rows if row['账月'] == '2026-08']

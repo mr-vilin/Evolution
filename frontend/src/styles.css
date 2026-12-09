@@ -8,9 +8,110 @@ body { margin: 0; color: var(--app-text); background: var(--app-canvas); }
 .tencent-cost-page .ant-page-header-heading-title { flex-shrink: 0; }
 .tencent-cost-page .ant-page-header-heading-left { align-items: flex-end; }
 .tencent-cost-page .ant-page-header-heading-sub-title { min-width: 0; }
+.tencent-cost-dashboard-page.page-heading { --app-cost-other: color-mix(in srgb, var(--app-muted) 55%, var(--app-surface)); margin-bottom: 0; }
+.tencent-cost-dashboard-page .ant-pro-page-container-children-container { padding-bottom: 0; }
+.ant-pro-layout .ant-pro-layout-content:has(.tencent-cost-dashboard-page) { padding-bottom: 16px; }
+.tencent-cost-page .ant-pro-page-container-children-container { padding-bottom: 0; }
+.ant-pro-layout .ant-pro-layout-content:has(.tencent-cost-page) { padding-bottom: 16px; }
+.tencent-cost-coverage .ant-card-head-wrapper { flex-wrap: wrap; gap: 8px 16px; }
+.tencent-cost-calendar-scroll { overflow-x: auto; }
+.tencent-cost-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(85px, 1fr));
+  gap: 1px;
+  background: var(--app-line);
+  border: 1px solid var(--app-line);
+  min-width: 600px;
+}
+.tencent-cost-calendar > div { background: var(--app-surface); }
+.tencent-cost-calendar-weekday { text-align: center; padding: 8px; color: var(--app-muted); }
+.tencent-cost-calendar-day {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  gap: 4px;
+  min-height: 76px;
+  padding: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.tencent-cost-calendar-day time, .tencent-cost-calendar-source {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--app-muted);
+}
+.tencent-cost-calendar-day > span { overflow-wrap: anywhere; }
+.tencent-cost-calendar-day .ant-tag { margin-inline-end: 0; }
 .tencent-cost-account-heading { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tencent-cost-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tencent-cost-account-heading .table-action-button { flex-shrink: 0; }
+.tencent-cost-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.tencent-cost-metrics .ant-card-body { height: 100%; display: flex; flex-direction: column; gap: 8px; }
+.tencent-cost-metrics h2 { margin: 0; color: var(--app-muted); font-size: 14px; line-height: 22px; font-weight: 400; }
+.tencent-cost-metric-value { font-size: 26px; line-height: 34px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tencent-cost-metric-value small { font-size: 14px; font-weight: 400; }
+.tencent-cost-metric-comparisons, .tencent-cost-metric-footer { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--app-muted); font-size: 12px; line-height: 20px; }
+.tencent-cost-metric-comparisons { min-height: 24px; margin-block: 4px auto; }
+.tencent-cost-metric-footer { border-top: 1px solid var(--app-line); padding-top: 10px; min-height: 32px; }
+.tencent-cost-metrics strong { color: var(--app-text); font-weight: 600; }
+.tencent-cost-metric-change { white-space: nowrap; }
+.tencent-cost-metric-change .ant-tag { margin-inline-end: 0; }
+.tencent-cost-product-leaders { display: block; min-width: 0; }
+.tencent-cost-product-leaders ul { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; }
+.tencent-cost-product-leaders li { max-width: 100%; overflow-wrap: anywhere; }
+.tencent-cost-product-leaders strong { white-space: nowrap; }
+.tencent-cost-overview-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.tencent-cost-product-filter { display: grid; gap: 8px; padding-block-end: 12px; border-bottom: 1px solid var(--app-line); }
+.tencent-cost-product-filter-actions, .tencent-cost-product-options { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.tencent-cost-product-options { max-height: 120px; overflow: auto; padding: 2px; }
+.tencent-cost-color { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-inline-end: 6px; vertical-align: 1px; }
+.tencent-cost-chart-empty { margin: 12px 0 0; color: var(--app-muted); }
+.tencent-cost-chart-scroll { overflow-x: auto; padding: 4px 2px 8px; }
+.tencent-cost-chart { display: grid; min-width: 100%; padding-top: 28px; }
+.tencent-cost-chart-month { min-width: 0; text-align: center; }
+.tencent-cost-chart-plot { height: 210px; position: relative; background: repeating-linear-gradient(to bottom, var(--app-line) 0 1px, transparent 1px 25%); }
+.tencent-cost-chart-baseline { position: absolute; inset-inline: 0; height: 1px; background: var(--app-line); }
+.tencent-cost-chart-segment { position: absolute; width: 56%; left: 22%; min-height: 1px; padding: 0; border: 0; cursor: help; }
+.tencent-cost-chart-segment:hover, .tencent-cost-chart-segment:focus-visible { filter: brightness(.9); z-index: 1; }
+.tencent-cost-chart-amount { position: absolute; left: 50%; transform: translate(-50%, calc(-100% - 4px)); white-space: nowrap; pointer-events: none; font-size: 12px; color: var(--app-text); font-variant-numeric: tabular-nums; }
+.tencent-cost-chart-label { padding: 8px 2px 0; min-height: 44px; font-size: 12px; color: var(--app-text); }
+.tencent-cost-chart-label small { display: block; font-size: 12px; color: var(--app-muted); }
+.tencent-cost-donuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.tencent-cost-donuts .ant-card { height: 100%; display: flex; flex-direction: column; }
+.tencent-cost-donuts .ant-card-body { flex: 1; display: flex; flex-direction: column; }
+.tencent-cost-donut-empty { flex: 1; display: grid; place-items: center; min-height: clamp(140px, 16vw, 280px); }
+.tencent-cost-donut-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.tencent-cost-donut-controls > span, .tencent-cost-donut-note { color: var(--app-muted); font-size: 12px; }
+.tencent-cost-donut-content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
+.tencent-cost-donut-ring { position: relative; overflow: hidden; width: 100%; aspect-ratio: 1; border-radius: 50%; }
+.tencent-cost-donut-sector { position: absolute; inset: 0; border: 0; background: transparent; cursor: help; }
+.tencent-cost-donut-sector:hover, .tencent-cost-donut-sector:focus-visible { background: rgb(0 0 0 / 12%); }
+.tencent-cost-donut-center { position: absolute; inset: 15%; display: grid; place-content: center; min-width: 0; padding: 6px; border-radius: inherit; background: var(--app-surface); text-align: center; }
+.tencent-cost-donut-center span { color: var(--app-muted); font-size: 12px; }
+.tencent-cost-donut-center strong { display: block; max-width: min(95px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tencent-cost-donut-legend { min-width: 0; max-height: 240px; overflow: auto; list-style: none; margin: 0; padding: 2px 2px 2px 16px; }
+.tencent-cost-donut-legend li { display: flex; justify-content: space-between; gap: 8px; padding-block: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.tencent-cost-donut-legend li > span:last-child { white-space: nowrap; }
+.tencent-cost-donut-indicator { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.tencent-cost-donut-indicator i { flex-shrink: 0; margin-inline-end: 0; }
+.tencent-cost-donut-indicator > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tencent-cost-donut-note { margin: 12px 0 0; }
+.tencent-cost-table-cell { display: flex; justify-content: flex-end; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-variant-numeric: tabular-nums; }
+.tencent-cost-detail-card .ant-card-head-wrapper { flex-wrap: wrap; gap: 8px; }
+.tencent-cost-detail-card .ant-card-head-title { flex: 1 0 auto; }
+.tencent-cost-detail-card .ant-card-extra { max-width: 100%; padding-block: 8px; }
+.tencent-cost-detail-card .ant-table-wrapper { margin-top: 0; }
+@media (max-width: 1000px) {
+  .tencent-cost-donuts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1200px) {
+  .tencent-cost-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .tencent-cost-metrics { grid-template-columns: minmax(0, 1fr); }
+  .tencent-cost-donut-content { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 12px; }
+  .tencent-cost-donut-ring { width: 50%; }
+  .tencent-cost-donut-legend { width: 100%; padding-inline-start: 2px; }
+}
 .org-grid{display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px}.toolbar{margin-bottom:16px}.block-gap{margin-top:16px!important}.detail-grid{display:grid;grid-template-columns:2fr 1fr;gap:16px}.detail-grid>:first-child{grid-row:span 2}.diff-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:20px}.diff-grid pre{white-space:pre-wrap;word-break:break-word;max-height:480px;overflow:auto}.credential{margin-top:18px;padding:16px;background:var(--app-canvas);border-radius:8px;word-break:break-all}.ant-form-inline{gap:8px}.ant-table-wrapper{margin-top:8px}.system-info-list{margin:0;padding-left:20px;color:var(--app-muted)}.system-info-list li{margin:8px 0}
 .org-grid { align-items: start; min-height: 0; }
 body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; }

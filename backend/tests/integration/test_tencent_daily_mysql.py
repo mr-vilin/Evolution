@@ -1,5 +1,5 @@
 """已确认 seam：管理端 HTTP、实际 scheduler/worker、独立 MySQL 与完整看板/CSV。"""
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from app.config import get_settings
 from app.main import app
@@ -50,6 +50,24 @@ def test_daily_batch_freezes_yesterday_and_aggregates_actual_days_without_month_
     assert dashboard['months'][1]['source_granularity']=='day'
     assert dashboard['months'][1]['covered_through']=='2026-11-01'
     assert dashboard['months'][1]['mom']['value'] is None
+    from app.tencent import cost_dashboard
+
+    class NovemberClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 3, 5, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    with monkeypatch.context() as domain_clock:
+        domain_clock.setattr(cost_dashboard, 'datetime', NovemberClock)
+        response = client.get(base + '/cost-dashboard?start_month=2026-11&end_month=2026-11&view=overview')
+    assert response.status_code == 200, response.text
+    overview = response.json()['data']
+    assert overview['metrics']['current_month'] == {
+        'total': '12.00000000', 'daily_average': '12.00000000', 'covered_through': '2026-11-01',
+        'covered_days': 1, 'missing_days': 1,
+        'daily_average_mom': {'value': None, 'reason': 'incomplete_coverage'},
+    }
+    assert overview['metrics']['last_month']['total'] is None
     legacy_month=client.get(base+'/cost-periods/2026-10')
     assert legacy_month.status_code==200,legacy_month.text
     full=legacy_month.json()['data']

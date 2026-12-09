@@ -18,8 +18,9 @@ from .access import require_action, require_dataset, require_account, require_ac
 from .errors import TencentError
 from .credentials import load_credential
 from .cost_policy import CostRunPolicy, effective_policy
+from .cost_calendar import complete_basis, read_calendar
 from .cost_scheduler import period_snapshot, accept_batch, shifted, next_point, eligible, shanghai
-from .collection import manual_months, schedule, stop_automatic
+from .collection import ACTIVE, new_job, pending_reconciliation, manual_months, schedule, stop_automatic
 
 router = APIRouter(prefix='/admin/api/tencent', tags=['腾讯云成本'])
 
@@ -289,6 +290,10 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
                 raise TencentError('TENCENT_IDEMPOTENCY_CONFLICT', '该请求标识已用于不同账月', 409)
             result = job_data(existing)
         else:
+            reconcile_retry = source_job_id is not None and (
+                source.task_type in {'monthly', 'reconcile'} or source.snapshot.get('retries_reconciliation'))
+            if reconcile_retry and pending_reconciliation(db, config.id, epoch, body.month):
+                raise TencentError('TENCENT_COST_RECONCILIATION_PENDING', '该月已有核对任务，请查看采集任务', 409)
             if body.day and config.frequency not in {'daily','weekly','collection'}:
                 raise TencentError('TENCENT_DAY_MODE_INVALID','单日采集仅适用于每日或每周模式；当前模式请采集完整到期月',422)
             policy=effective_policy(config.run_policy)
@@ -298,7 +303,8 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
             if queued>=policy['queue_limit']:
                 raise TencentError('TENCENT_COST_QUEUE_FULL','本配置待处理任务已达上限，请等待任务完成',429)
             requested=target
-            if granularity=='day' and db.scalar(select(TencentCostPeriod.id).where(TencentCostPeriod.account_id==account_id,
+            daily_fill = source_job_id is not None and source.task_type == 'daily_fill'
+            if granularity=='day' and not daily_fill and db.scalar(select(TencentCostPeriod.id).where(TencentCostPeriod.account_id==account_id,
                 TencentCostPeriod.month==body.month,TencentCostPeriod.currency==config.currency,TencentCostPeriod.granularity=='month').with_for_update(read=True)) is not None:
                 granularity,target='month',body.month
             snapshot=period_snapshot(account,config,epoch,body.month,granularity=granularity,period_key=target,actor_id=identity.open_id,
@@ -309,8 +315,12 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
             if config.frequency=='collection':
                 snapshot['task_type']='manual'
                 snapshot['scheduled_at']=utcnow().isoformat()+'Z'
-                if source_job_id and source.task_type=='monthly':
+                if daily_fill:
+                    snapshot['task_type'] = 'daily_fill'
+                if reconcile_retry:
                     snapshot['retries_reconciliation']=True
+                    if source.task_type == 'reconcile':
+                        snapshot['task_type'] = 'reconcile'
             job = TencentSyncJob(config_id=config.id, account_id=account.id, dataset_epoch=epoch, idempotency_key='manual-period:'+hashlib.sha256(body.idempotency_key.encode()).hexdigest(),
                 month=body.month, task_type=snapshot.get('task_type'), priority=10 if snapshot.get('task_type') else 0,
                 source_job_id=source_job_id, status='pending', snapshot=snapshot, request_id=request.state.tencent_request_id,
@@ -335,7 +345,14 @@ def get_job(job_id: int, request: Request, identity=Depends(require_action('tenc
         request.state.tencent_target=readable_account(db,job.account_id).uin
         attempts = db.scalars(select(TencentSyncAttempt).where(TencentSyncAttempt.job_id==job.id).order_by(TencentSyncAttempt.attempt_no)).all()
         previous=db.get(TencentSyncJob,job.predecessor_id) if job.predecessor_id else None
-        return {'data': {**job_data(job, previous.status if previous else None), **execution_summary(attempts), 'executor_name':job_executor_name(db, job), 'children':[job_data(row) for row in db.scalars(select(TencentSyncJob).where(TencentSyncJob.parent_job_id==job.id).order_by(TencentSyncJob.id))] if job.kind=='batch' else [], 'attempts': [{'id':str(row.id), 'attempt_no':row.attempt_no,
+        children = list(db.scalars(select(TencentSyncJob).where(
+            TencentSyncJob.parent_job_id == job.id,
+        ).order_by(TencentSyncJob.id))) if job.kind == 'batch' else []
+        extra = {}
+        if job.kind == 'batch' and job.task_type == 'daily_fill':
+            confirmed = {child.snapshot['period_key'] for child in children if child.status == 'succeeded'}
+            extra['missing_daily_dates'] = sorted(set(job.snapshot['missing_daily_dates']) - confirmed)
+        return {'data': {**job_data(job, previous.status if previous else None), **execution_summary(attempts), **extra, 'executor_name':job_executor_name(db, job), 'children':[job_data(row) for row in children], 'attempts': [{'id':str(row.id), 'attempt_no':row.attempt_no,
             'status':row.status, 'execution_input':row.execution_input, 'execution_output':row.execution_output,
             'reconciliation':reconciliation_data(row.execution_output),
             'return_state':row.return_state,
@@ -347,7 +364,7 @@ def get_job(job_id: int, request: Request, identity=Depends(require_action('tenc
 
 @router.get('/accounts/{account_id}/cost-jobs', operation_id='tencent_cost_job_list')
 def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_size: int=Query(100,ge=1,le=100),
-    collection: bool=False, task_type: Literal['daily','monthly','manual'] | None=None,
+    collection: bool=False, task_type: Literal['daily','monthly','manual','reconcile','daily_fill'] | None=None,
     status: Literal['pending','running','retry_wait','succeeded','failed','stopped','waiting_daily','waiting_previous','waiting'] | None=Query(
         None, description='任务状态。waiting 匹配全部排队、前序等待和等待重试的任务。'),
     identity=Depends(require_action('tencent.job.read')), runtime=Depends(get_runtime)):
@@ -357,17 +374,27 @@ def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_s
         previous = aliased(TencentSyncJob)
         stmt=select(TencentSyncJob,previous.status).outerjoin(previous,previous.id==TencentSyncJob.predecessor_id).where(TencentSyncJob.account_id==account_id)
         if collection:
-            stmt=stmt.where(TencentSyncJob.kind=='period')
+            stmt=stmt.where(or_(
+                and_(TencentSyncJob.kind == 'period',
+                     or_(TencentSyncJob.task_type != 'daily_fill', TencentSyncJob.task_type.is_(None),
+                         TencentSyncJob.parent_job_id.is_(None))),
+                and_(TencentSyncJob.kind == 'batch', TencentSyncJob.task_type == 'daily_fill'),
+            ))
         if task_type:
             stmt=stmt.where(TencentSyncJob.task_type==task_type)
         if status == 'waiting':
-            stmt = stmt.where(TencentSyncJob.status.in_(('pending', 'retry_wait')))
+            stmt = stmt.where(or_(TencentSyncJob.status.in_(('pending', 'retry_wait')),
+                                  and_(TencentSyncJob.status == 'partial_failed', TencentSyncJob.finished_at.is_(None))))
         elif status in ('waiting_daily','waiting_previous'):
             stmt=stmt.where(TencentSyncJob.status=='pending', TencentSyncJob.predecessor_id.is_not(None),
                             or_(previous.status.is_(None),previous.status.not_in(('succeeded','failed'))),
                             TencentSyncJob.task_type==('monthly' if status=='waiting_daily' else 'manual'))
         elif status:
-            stmt=stmt.where(TencentSyncJob.status==status)
+            if status == 'failed':
+                stmt = stmt.where(or_(TencentSyncJob.status == 'failed', and_(
+                    TencentSyncJob.status == 'partial_failed', TencentSyncJob.finished_at.is_not(None))))
+            else:
+                stmt = stmt.where(TencentSyncJob.status == status)
             if status=='pending':
                 stmt=stmt.where(or_(TencentSyncJob.predecessor_id.is_(None),previous.status.in_(('succeeded','failed'))))
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
@@ -399,6 +426,140 @@ class ManualMonths(BaseModel):
     start_month: str = Field(pattern=r'^\d{4}-(0[1-9]|1[0-2])$')
     end_month: str = Field(pattern=r'^\d{4}-(0[1-9]|1[0-2])$')
     idempotency_key: str = Field(min_length=1,max_length=128,strict=True)
+
+
+class CollectionMonthAction(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    month: str = Field(pattern=r'^\d{4}-(0[1-9]|1[0-2])$', strict=True)
+    idempotency_key: str = Field(min_length=1, max_length=128, strict=True)
+
+
+def action_config(db, request, account_id, identity):
+    epoch = require_dataset(db, lock=True)
+    account = require_account(db, account_id, epoch=epoch, lock=True)
+    require_actor(db, identity)
+    request.state.tencent_target = account.uin
+    config = db.scalar(select(TencentSyncConfig).where(
+        TencentSyncConfig.account_id == account_id, TencentSyncConfig.business == 'cost',
+    ).with_for_update())
+    if config is None or config.frequency != 'collection' or config.currency != 'CNY':
+        raise TencentError('TENCENT_CONFIG_MISSING', '请先保存数据采集设置', 409)
+    return account, config, epoch
+
+
+def action_key(db, config, epoch, namespace, body):
+    key = namespace + ':' + hashlib.sha256(body.idempotency_key.encode()).hexdigest()
+    existing = db.scalar(select(TencentSyncJob).where(
+        TencentSyncJob.config_id == config.id, TencentSyncJob.dataset_epoch == epoch,
+        or_(TencentSyncJob.idempotency_key == key,
+            func.json_contains(TencentSyncJob.snapshot['collection_action_keys'], func.json_quote(key)) == 1),
+    ).with_for_update())
+    if existing and existing.month != body.month:
+        raise TencentError('TENCENT_IDEMPOTENCY_CONFLICT', '该请求标识已用于其他账月', 409)
+    return key, existing
+
+
+def check_queue(db, config, count):
+    queued = db.scalar(select(func.count()).select_from(TencentSyncJob).where(
+        TencentSyncJob.config_id == config.id, TencentSyncJob.kind == 'period',
+        TencentSyncJob.status.in_(ACTIVE),
+    ))
+    if queued + count > effective_policy(config.run_policy)['queue_limit']:
+        raise TencentError('TENCENT_COST_QUEUE_FULL', '待处理任务超出队列容量，请等待已有任务完成', 429)
+
+
+def action_result(db, job, response, *, reused_key=None):
+    if reused_key:
+        keys = job.snapshot.get('collection_action_keys', [])
+        job.snapshot = {**job.snapshot, 'collection_action_keys': [*keys, reused_key]}
+    previous = db.get(TencentSyncJob, job.predecessor_id) if job.predecessor_id else None
+    location = '/admin/api/tencent/cost-jobs/' + str(job.id)
+    response.headers['Location'] = location
+    return {'data': {**job_data(job, previous.status if previous else None), 'status_url': location}, 'meta': {}}
+
+
+@router.post('/accounts/{account_id}/collection-reconciliations', status_code=202, operation_id='tencent_collection_reconcile')
+def create_reconciliation(account_id: int, body: CollectionMonthAction, request: Request, response: Response,
+    identity=Depends(require_action('tencent.cost.rerun', write=True)), runtime=Depends(get_runtime)):
+    now = utcnow()
+    with runtime.sessions.begin() as db:
+        account, config, epoch = action_config(db, request, account_id, identity)
+        key, existing = action_key(db, config, epoch, 'collection:reconcile', body)
+        if existing:
+            return action_result(db, existing, response)
+        if not '1970-01' <= body.month <= eligible(now):
+            raise TencentError('TENCENT_MONTH_NOT_ELIGIBLE', '请选择已开放的完整账月', 422)
+        period = db.scalar(select(TencentCostPeriod).where(
+            TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == config.currency,
+            TencentCostPeriod.period_key == body.month, TencentCostPeriod.granularity == 'month',
+        ).with_for_update(read=True))
+        if period is None or not complete_basis(period.coverage):
+            raise TencentError('TENCENT_PERIOD_NOT_FOUND', '请先采集该月的完整账单', 409)
+        active = pending_reconciliation(db, config.id, epoch, body.month)
+        if active:
+            return action_result(db, active, response, reused_key=key)
+        if period.coverage.get('reconciled'):
+            raise TencentError('TENCENT_COST_ALREADY_RECONCILED', '该月已核对，请刷新账月数据', 409)
+        check_queue(db, config, 1)
+        job = new_job(db, account, config, epoch, 'reconcile', body.month, key, now,
+                      identity.open_id, request.state.tencent_request_id)
+        db.add(ChangeLog(object_type='tencent_job', object_id=str(job.id), source='admin',
+                         actor='admin:' + identity.open_id, before_data=None, committed_at=now,
+                         after_data={'action':'reconcile', 'month':body.month, 'status':'pending'}))
+        job.queue_deadline_at = now + timedelta(seconds=job.snapshot['policy']['queue_deadline_seconds'])
+        return action_result(db, job, response)
+
+
+@router.get('/accounts/{account_id}/cost-calendar/{month}', operation_id='tencent_cost_calendar')
+def get_calendar(account_id: int, request: Request,
+    month: str, identity=Depends(require_action('tencent.cost.read')), runtime=Depends(get_runtime)):
+    if len(month) != 7 or not month.isascii() or not month[:4].isdigit() or month[4] != '-' or month[5:] not in {f'{n:02}' for n in range(1, 13)}:
+        raise TencentError('TENCENT_MONTH_INVALID', '请选择有效账月', 422)
+    with runtime.sessions() as db:
+        request.state.tencent_target = readable_account(db, account_id).uin
+        return {'data': read_calendar(db, account_id, month, utcnow()), 'meta': {}}
+
+
+@router.post('/accounts/{account_id}/collection-daily-fills', status_code=202, operation_id='tencent_collection_daily_fill')
+def create_daily_fill(account_id: int, body: CollectionMonthAction, request: Request, response: Response,
+    identity=Depends(require_action('tencent.cost.rerun', write=True)), runtime=Depends(get_runtime)):
+    now = utcnow()
+    with runtime.sessions.begin() as db:
+        account, config, epoch = action_config(db, request, account_id, identity)
+        key, existing = action_key(db, config, epoch, 'collection:daily-fill', body)
+        if existing:
+            return action_result(db, existing, response)
+        active = db.scalar(select(TencentSyncJob).where(
+            TencentSyncJob.config_id == config.id, TencentSyncJob.dataset_epoch == epoch,
+            TencentSyncJob.kind == 'batch', TencentSyncJob.task_type == 'daily_fill',
+            TencentSyncJob.month == body.month, TencentSyncJob.finished_at.is_(None),
+        ).limit(1).with_for_update())
+        if active:
+            return action_result(db, active, response, reused_key=key)
+        calendar = read_calendar(db, account_id, body.month, now, config.currency)
+        dates = calendar['fillable_dates']
+        if not dates:
+            raise TencentError('TENCENT_COST_NO_DAILY_GAPS', '该月暂无可补采的缺失日期', 409)
+        check_queue(db, config, len(dates))
+        parent = TencentSyncJob(kind='batch', task_type='daily_fill', config_id=config.id,
+            account_id=account_id, dataset_epoch=epoch, month=body.month, idempotency_key=key, status='pending',
+            request_id=request.state.tencent_request_id, snapshot={
+                'request_namespace':'collection-daily-fill-v1', 'execution_identity':'current-admin-allowlist',
+                'actor_id':identity.open_id, 'currency':config.currency,
+                'missing_daily_dates':calendar['missing_dates'],
+                'outside_known_source_window':sorted(set(calendar['missing_dates']) - set(dates)),
+            })
+        db.add(parent)
+        db.flush()
+        for day in dates:
+            child = new_job(db, account, config, epoch, 'daily_fill', day, f'child:{parent.id}:day:{day}',
+                            now, identity.open_id, request.state.tencent_request_id)
+            child.parent_job_id = parent.id
+            child.queue_deadline_at = now + timedelta(seconds=child.snapshot['policy']['queue_deadline_seconds'])
+        db.add(ChangeLog(object_type='tencent_batch', object_id=str(parent.id), source='admin',
+                         actor='admin:' + identity.open_id, before_data=None, committed_at=now,
+                         after_data={'action':'daily_fill', 'month':body.month, 'dates':dates, 'status':'pending'}))
+        return action_result(db, parent, response)
 
 
 @router.post('/accounts/{account_id}/collection-months', status_code=202, operation_id='tencent_collection_months')
