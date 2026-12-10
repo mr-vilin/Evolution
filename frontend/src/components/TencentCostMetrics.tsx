@@ -4,7 +4,7 @@ import { costAmount, costChangeReasons, costPercent, costTrend, type Change, typ
 export function TencentCostChangeTag({label, value}: {label?: string; value?: Change}) {
   const reason = value?.reason ? costChangeReasons[value.reason] : undefined;
   const percent = value?.value == null ? null : Number(value.value);
-  const color = percent === null || percent === 0 ? undefined : percent > 0 ? 'success' : 'error';
+  const color = percent === null || percent === 0 ? undefined : percent > 0 ? 'error' : 'success';
   return <span className="tencent-cost-metric-change" title={reason}>
     {label && `${label} `}{percent === null && label ? '-' :
       <Tag color={color} variant="filled">{costTrend(value)}</Tag>}

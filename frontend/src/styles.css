@@ -24,10 +24,10 @@ body { margin: 0; color: var(--app-text); background: var(--app-canvas); }
   min-width: 600px;
 }
 .tencent-cost-calendar > div { background: var(--app-surface); }
+.tencent-cost-calendar > div[aria-hidden="true"] { background: #fff; }
 .tencent-cost-calendar-weekday { text-align: center; padding: 8px; color: var(--app-muted); }
 .tencent-cost-calendar-day {
   display: grid;
-  grid-template-columns: 1fr auto;
   align-content: start;
   gap: 4px;
   min-height: 76px;
@@ -35,12 +35,11 @@ body { margin: 0; color: var(--app-text); background: var(--app-canvas); }
   font-variant-numeric: tabular-nums;
 }
 .tencent-cost-calendar-day time, .tencent-cost-calendar-source {
-  grid-column: 1 / -1;
   font-size: 12px;
   color: var(--app-muted);
 }
 .tencent-cost-calendar-day > span { overflow-wrap: anywhere; }
-.tencent-cost-calendar-day .ant-tag { margin-inline-end: 0; }
+.tencent-cost-calendar-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 16px; text-align: start; }
 .tencent-cost-account-heading { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tencent-cost-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tencent-cost-account-heading .table-action-button { flex-shrink: 0; }

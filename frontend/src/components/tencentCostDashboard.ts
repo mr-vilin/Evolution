@@ -8,6 +8,7 @@ export interface CostMonth {
   status: string;
   coverage_complete: boolean;
   reconciliation_status?: 'unreconciled' | 'collected' | 'reconciled';
+  reconciling?: boolean;
   source_granularity?: string | null;
   covered_through?: string | null;
   missing_dates?: string[];

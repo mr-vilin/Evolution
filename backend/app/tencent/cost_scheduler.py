@@ -256,7 +256,7 @@ def accept_daily_batch(db,account,config,epoch,key,now,*,actor_id,execution_iden
     queued=len(list(db.scalars(select(TencentSyncJob.id).where(TencentSyncJob.config_id==config.id,
         TencentSyncJob.kind=='period',TencentSyncJob.dataset_epoch==epoch,TencentSyncJob.status.in_(['pending','running','retry_wait'])).with_for_update(read=True))))
     available=policy['queue_limit']-queued
-    if available<1:raise TencentError('TENCENT_COST_QUEUE_FULL','队列空间不足以受理当月与上月日费用复核，请等待已有任务完成',429)
+    if available<1:raise TencentError('TENCENT_COST_QUEUE_FULL','队列空间不足以受理当月与上月单日费用复核，请等待已有任务完成',429)
     selected=recent[:available]+available_gaps[:min(31,max(0,available-len(recent)))]
     def scope(k):return {'granularity':'month' if len(k)==7 else 'day','period_key':k,'month':k[:7]}
     scopes=[scope(k) for k in selected]
