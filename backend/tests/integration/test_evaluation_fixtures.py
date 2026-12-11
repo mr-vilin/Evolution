@@ -170,6 +170,17 @@ def test_reset_clears_all_runtime_audit_identity_and_self_referencing_rows(evalu
         db.add(m.TencentCostItem(period_id=period.id,row_no=1,source_name='合成产品',business_code='synthetic',mapping_status='mapped',amount='12.00000000'))
         db.add(m.TencentApiCall(id='reset-api-call',request_id='reset-request',direction='outbound',action='synthetic',
             method='SDK',route='synthetic',outcome='succeeded',started_at=now,returned_at=now,finished_at=now,duration_ms=0))
+        appid = 'wx1234567890abcdef'
+        db.add(m.WechatMiniProgram(appid=appid, name='清理测试小程序', token_mode='secret',
+            credential_ciphertext='synthetic', orders_enabled=False, schedule_updated_at=now))
+        db.flush()
+        db.add(m.WechatShippingRun(appid=appid, business_date=now.date(), started_at=now, finished_at=now,
+            status='succeeded', inputs={}, processed=1, succeeded=1, failed=0, unconfirmed=0))
+        db.flush()
+        db.add(m.WechatShippingAttempt(appid=appid, business_date=now.date(), transaction_id='fixture-order', status='succeeded'))
+        db.add(m.WechatApiCall(id='wechat-reset-api', request_id='wechat-reset-request', appid=appid,
+            actor_id='eval', action='wechat_app_list', method='GET', route='/admin/api/wechat/miniprograms',
+            status_code=200, outcome='responded', started_at=now, finished_at=now))
         db.get(m.WorkerLease, 1).generation = 99
     with factory() as db:
         assert all(db.scalar(select(func.count()).select_from(table)) > 0 for table in m.Base.metadata.tables.values())
