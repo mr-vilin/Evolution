@@ -51,9 +51,9 @@ export const layout: RunTimeLayoutConfig = () => {
       return [
         { path: '/organization-management', name: '组织管理', icon: <ApartmentOutlined />, children: organization },
         { path: '/store-management', name: '门店管理', icon: <ShopOutlined />, children: stores },
+        { path: '/wechat', name: '微信小程序', icon: <WechatOutlined />, children: wechat },
         { path: '/tencent-management', name: '腾讯云管理', icon: <CloudOutlined />, children: tencent },
         { path: '/system', name: '系统管理', icon: <SettingOutlined />, children: system },
-        { path: '/wechat', name: '微信小程序', icon: <WechatOutlined />, children: wechat },
         { path: '/third-party', name: '第三方系统', icon: <GlobalOutlined />, children: thirdParty },
         { path: '/ai-tools', name: 'AI工具', icon: <RobotOutlined />, children: aiTools },
         { path: '/ui-standards', name: 'UI标准', icon: <BgColorsOutlined />, children: standards },

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { PageContainer } from '@ant-design/pro-components';
-import { ArrowDownOutlined, ArrowUpOutlined, CopyOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Radio, Row, Space, Spin, Statistic, Table, Tag, TimePicker, Typography } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined, CopyOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons';
+import { Alert, Badge, Button, Card, Checkbox, Empty, Form, Input, Modal, Radio, Space, Spin, Statistic, Table, Tag, TimePicker, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
@@ -67,7 +68,7 @@ const statusLabels = {
 function SettingsDialog({ app, close, saved }: {
   app?: MiniProgram;
   close: () => void;
-  saved: (result: MiniProgram) => void;
+  saved: () => void;
 }) {
   const [form] = Form.useForm<Fields>();
   const [busy, setBusy] = useState(false);
@@ -89,11 +90,11 @@ function SettingsDialog({ app, close, saved }: {
     setBusy(true);
     setError('');
     try {
-      const { data } = await request<MiniProgram>(app ? `${endpoint}/${app.appid}/orders` : endpoint, {
+      await request(app ? `${endpoint}/${app.appid}/orders` : endpoint, {
         method: app ? 'PUT' : 'POST',
         body: app ? { orders } : { appid: values.appid.trim(), name: values.name.trim(), credential, orders },
       });
-      saved(data);
+      saved();
     } catch (reason) {
       setError(reason instanceof ApiError ? reason.message : '保存失败，请重试');
     } finally {
@@ -101,7 +102,7 @@ function SettingsDialog({ app, close, saved }: {
     }
   }
 
-  return <Modal open title={app ? '订单设置' : '添加小程序'} okText={app ? '保存' : '添加'} cancelText="取消"
+  return <Modal open centered title={app ? '订单设置' : '添加小程序'} okText={app ? '保存' : '添加'} cancelText="取消"
     confirmLoading={busy} closable={!busy} mask={{ closable: !busy }} keyboard={!busy}
     cancelButtonProps={{ disabled: busy }} onCancel={close} onOk={() => form.submit()}>
     <Form form={form} layout="vertical" autoComplete="off" disabled={busy} onFinish={save} initialValues={{
@@ -158,27 +159,30 @@ function SettingsDialog({ app, close, saved }: {
   </Modal>;
 }
 
-function MetricValue({ label, metric, suffix }: { label: string; metric?: Metric | null; suffix: string }) {
-  return <Space orientation="vertical" size={4}>
-    <Statistic title={label} value={metric?.value ?? '-'} suffix={metric?.value == null ? undefined : suffix} />
+function MetricValue({ label, metric, suffix, disabled, action }: {
+  label: string; metric?: Metric | null; suffix: string; disabled?: boolean; action?: ReactNode;
+}) {
+  return <div className="wechat-mini-program-metric">
+    <div className="wechat-mini-program-metric-label">{label}</div>
+    <div className="wechat-mini-program-metric-value">
+      {disabled ? <Badge status="default" text="未开启" /> :
+        <Statistic value={metric?.value ?? '-'} suffix={metric?.value == null ? undefined : suffix} />}
+      {action}
+    </div>
     {metric?.error && <Typography.Text type="warning">{metric.error}</Typography.Text>}
-  </Space>;
+  </div>;
 }
 
 function ShippingHistoryDialog({ app, close, reload }: { app: MiniProgram; close: () => void; reload: number }) {
   const [page, setPage] = useState(1);
-  const [sort, setSort] = useState<{ field: 'started_at' | 'finished_at'; order: 'ascend' | 'descend' }>({ field: 'started_at', order: 'descend' });
+  const [sort, setSort] = useState<{ field: 'started_at' | 'finished_at'; order: 'ascend' | 'descend' } | null>(null);
   const prefix = endpoint + '/' + app.appid;
   const history = useResource<ShippingRun[]>(prefix + '/shipping-runs' + query({
-    page, order_by: sort.field, sort: sort.order === 'ascend' ? 'asc' : 'desc', refresh: reload || undefined,
+    page, order_by: sort?.field ?? 'started_at', sort: sort?.order === 'ascend' ? 'asc' : 'desc', refresh: reload || undefined,
   }), true);
   const total = typeof history.meta.total === 'number' ? history.meta.total : 0;
   const columns: TableProps<ShippingRun>['columns'] = [
-    ...(['started_at', 'finished_at'] as const).map((field) => ({
-      title: field === 'started_at' ? '开始时间' : '结束时间', dataIndex: field, key: field,
-      width: 168, render: renderTime, sorter: true, sortOrder: sort.field === field ? sort.order : null,
-      sortDirections: ['descend', 'ascend', 'descend'] as ('ascend' | 'descend')[],
-    })),
+    { title: '任务ID', dataIndex: 'business_date', width: 240, render: (date: string) => `${app.appid}/${date}` },
     { title: '状态', dataIndex: 'status', width: 92, render: (status: ShippingRun['status']) => {
       const [color, label] = statusLabels[status];
       return <Tag color={color}>{label}</Tag>;
@@ -187,11 +191,16 @@ function ShippingHistoryDialog({ app, close, reload }: { app: MiniProgram; close
     { title: '成功', dataIndex: 'succeeded', align: 'right' as const },
     { title: '失败', dataIndex: 'failed', align: 'right' as const },
     { title: '待核实', dataIndex: 'unconfirmed', align: 'right' as const },
+    ...(['started_at', 'finished_at'] as const).map((field) => ({
+      title: field === 'started_at' ? '开始时间' : '结束时间', dataIndex: field, key: field,
+      width: 168, render: renderTime, sorter: true, sortOrder: sort?.field === field ? sort.order : null,
+      sortDirections: ['descend', 'ascend', 'descend'] as ('ascend' | 'descend')[],
+    })),
   ];
-  return <Modal open title={app.name + ' · 发货任务记录'} width={900} footer={null} onCancel={close}>
+  return <Modal open centered title={app.name + ' · 发货任务记录'} width={1080} footer={null} onCancel={close}>
     {history.error && <Alert type="warning" showIcon title={history.error.message} style={{ marginBottom: 12 }} />}
     <Table<ShippingRun> size="small" rowKey="business_date" dataSource={history.data ?? []}
-      columns={columns} scroll={{ x: 700 }} loading={history.loading} locale={{ emptyText: '暂无上报任务记录' }}
+      columns={columns} scroll={{ x: 960 }} loading={history.loading} locale={{ emptyText: '暂无上报任务记录' }}
       pagination={{ current: page, pageSize: 10, total, showSizeChanger: false, hideOnSinglePage: true }}
       onChange={(pagination, _filters, sorter, extra) => {
         if (extra.action === 'paginate') setPage(pagination.current ?? 1);
@@ -215,27 +224,35 @@ function MiniProgramCard({ app, reload, openSettings, openHistory }: {
   const metric = (value: Metric | null | undefined) => overview.error || !data ? null : connected ? value : null;
   const connectionLabel = overview.error ? '连接失败' : connected ? '已连接' : data ? '连接失败' : '查询中';
   const connectionColor = overview.error || data ? (connected ? 'success' : 'error') : 'default';
+  const shipping = app.orders?.shipping;
+  const pendingLabel = shipping
+    ? `待发货订单（${dayjs(`2000-01-01T${shipping.time}:00`).locale('en').format('h:mm A')}）`
+    : '待发货订单';
   return <Card className="wechat-mini-program-card" size="small">
     <div className="wechat-mini-program-heading">
-      <Radio value={app.appid} aria-label={app.name}>{app.name}</Radio>
-      <Typography.Text type="secondary" className="wechat-mini-program-appid" title={app.appid}>({maskAppId(app.appid)})</Typography.Text>
-      <Button type="text" size="small" title="复制 AppID" aria-label="复制 AppID" icon={<CopyOutlined aria-hidden />} onClick={() => copyAppId(app.appid)} />
-      <Tag color={connectionColor}>{connectionLabel}</Tag>
-      {overview.loading && <Spin size="small" aria-label="正在刷新" />}
-      <Button type="link" size="small" icon={<SettingOutlined aria-hidden />} onClick={openSettings}>设置</Button>
+      <div className="wechat-mini-program-identity">
+        <Typography.Text strong>{app.name}</Typography.Text>
+        <Tag color={connectionColor}>{connectionLabel}</Tag>
+        <div className="wechat-mini-program-appid">
+          <Typography.Text type="secondary" title={app.appid}>{maskAppId(app.appid)}</Typography.Text>
+          <Button type="text" size="small" title="复制 AppID" aria-label="复制 AppID"
+            icon={<CopyOutlined aria-hidden />} onClick={() => copyAppId(app.appid)} />
+        </div>
+      </div>
+      <Space size={8}>
+        {overview.loading && <Spin size="small" aria-label="正在刷新" />}
+        <Button type="link" size="small" icon={<SettingOutlined aria-hidden />} onClick={openSettings}>设置</Button>
+      </Space>
     </div>
     <div className="wechat-mini-program-divider" />
     {overview.error && <Alert type="error" showIcon title={overview.error.message} style={{ marginBottom: 16 }} />}
-    <Row gutter={[24, 16]} className="wechat-mini-program-metrics">
-      <Col xs={24} sm={12} lg={8}><MetricValue label="手机号快速验证组件余量" metric={metric(data?.quick)} suffix="次" /></Col>
-      <Col xs={24} sm={12} lg={8}><MetricValue label="手机号实时验证组件余量" metric={metric(data?.real_time)} suffix="次" /></Col>
-      <Col xs={24} sm={12} lg={8}>
-        {app.orders ? <>
-          <MetricValue label={app.orders.shipping ? '待发货订单（每日 ' + app.orders.shipping.time + ' 上报）' : '待发货订单'} metric={metric(data?.pending)} suffix="单" />
-          <Button type="link" size="small" onClick={openHistory} style={{ paddingInline: 0 }}>查看</Button>
-        </> : <Statistic title="待发货订单" value="未开启" />}
-      </Col>
-    </Row>
+    <div className="wechat-mini-program-metrics">
+      <MetricValue label="手机号快速验证组件余量" metric={metric(data?.quick)} suffix="次" />
+      <MetricValue label="手机号实时验证组件余量" metric={metric(data?.real_time)} suffix="次" />
+      <MetricValue label={pendingLabel} metric={app.orders ? metric(data?.pending) : null} suffix="单" disabled={!app.orders}
+        action={app.orders && <Button type="text" size="small" title="查看发货任务记录" aria-label="查看发货任务记录"
+          icon={<EyeOutlined aria-hidden />} onClick={openHistory} />} />
+    </div>
   </Card>;
 }
 
@@ -254,7 +271,7 @@ function SortDialog({ apps, order, close, change }: {
     setItems(next);
     change(next);
   }
-  return <Modal open title="自定义小程序排序" okText="完成" cancelButtonProps={{ style: { display: 'none' } }} onOk={close} onCancel={close}>
+  return <Modal open centered title="自定义小程序排序" okText="完成" cancelButtonProps={{ style: { display: 'none' } }} onOk={close} onCancel={close}>
     <Space orientation="vertical" size={8} style={{ display: 'flex' }}>
       {items.map((appid, index) => <div className="wechat-sort-row" key={appid}>
         <Typography.Text>{apps.find(app => app.appid === appid)?.name ?? appid}</Typography.Text>
@@ -266,7 +283,6 @@ function SortDialog({ apps, order, close, change }: {
 }
 
 export default function WechatMiniProgramsPage() {
-  const [selected, setSelected] = useState('');
   const [revision, setRevision] = useState(0);
   const [dialog, setDialog] = useState<'add' | 'orders' | 'history' | 'sort' | null>(null);
   const [editing, setEditing] = useState<MiniProgram>();
@@ -283,16 +299,11 @@ export default function WechatMiniProgramsPage() {
   }, [appList, manualOrder]);
   const sortedApps = useMemo(() => order.map(appid => appList.find(app => app.appid === appid))
     .filter((app): app is MiniProgram => Boolean(app)), [appList, order]);
-  useEffect(() => {
-    if (!selected && appList[0]) setSelected(appList[0].appid);
-  }, [appList, selected]);
-
   function refresh() {
     apps.reload();
     setRevision(value => value + 1);
   }
-  function saved(app: MiniProgram) {
-    setSelected(app.appid);
+  function saved() {
     setDialog(null);
     setEditing(undefined);
     refresh();
@@ -317,13 +328,11 @@ export default function WechatMiniProgramsPage() {
         <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => setDialog('add')}>添加小程序</Button>
       </Empty>
     </Card>}
-    {!!appList.length && <Radio.Group aria-label="选择小程序" name="wechat-miniprogram" value={selected} onChange={event => setSelected(event.target.value)}>
-      <Space orientation="vertical" size={16} style={{ display: 'flex' }}>
+    {!!appList.length && <div className="wechat-mini-programs-cards">
       {sortedApps.map(app => <MiniProgramCard key={app.appid} app={app} reload={revision}
         openSettings={() => { setEditing(app); setDialog('orders'); }}
         openHistory={() => { setHistoryApp(app); setDialog('history'); }} />)}
-      </Space>
-    </Radio.Group>}
+    </div>}
     {dialog === 'sort' && <SortDialog apps={appList} order={order} close={() => setDialog(null)} change={updateOrder} />}
     {dialog === 'history' && historyApp && <ShippingHistoryDialog app={historyApp} reload={revision} close={() => { setDialog(null); setHistoryApp(undefined); }} />}
     {dialog === 'add' && <SettingsDialog close={() => setDialog(null)} saved={saved} />}
