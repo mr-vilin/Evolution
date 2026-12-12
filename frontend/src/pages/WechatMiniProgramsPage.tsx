@@ -1,0 +1,341 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import { PageContainer } from '@ant-design/pro-components';
+import { ArrowDownOutlined, ArrowUpOutlined, CopyOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons';
+import { Alert, Badge, Button, Card, Checkbox, Empty, Form, Input, Modal, Radio, Space, Spin, Statistic, Table, Tag, TimePicker, Typography } from 'antd';
+import type { TableProps } from 'antd';
+import type { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
+import { ApiError, query, request } from '../services/http';
+import { useResource } from '../services/useResource';
+
+const endpoint = '/admin/api/wechat/miniprograms';
+type Orders = { shipping: { time: string; item_description: string } | null } | null;
+type MiniProgram = { appid: string; name: string; orders: Orders };
+type Metric = { value: string | number | null; error: string | null };
+type Overview = { checked_at: string; connected: boolean; quick: Metric; real_time: Metric; pending: Metric | null };
+type ShippingRun = {
+  business_date: string;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'succeeded' | 'partial' | 'failed' | 'interrupted';
+  processed: number;
+  succeeded: number;
+  failed: number;
+  unconfirmed: number;
+};
+type Fields = {
+  name: string;
+  appid: string;
+  mode: 'url' | 'secret';
+  url?: string;
+  bearer_token?: string;
+  app_secret?: string;
+  orders_enabled?: boolean;
+  shipping_enabled?: boolean;
+  time?: Dayjs;
+  item_description?: string;
+};
+
+const displayTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+function formatTime(value: string | null) {
+  if (!value) return '-';
+  const parts = Object.fromEntries(displayTime.formatToParts(new Date(value)).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+function maskAppId(appid: string) {
+  return appid.length > 8 ? `${appid.slice(0, 4)}****${appid.slice(-4)}` : appid;
+}
+function copyAppId(appid: string) {
+  if (typeof navigator !== 'undefined') void navigator.clipboard?.writeText(appid);
+}
+const renderTime = (value: string | null) => <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: '20px' }}>
+  {formatTime(value)}
+</Typography.Text>;
+const required = { required: true, message: '请填写此项' };
+const statusLabels = {
+  running: ['processing', '执行中'],
+  succeeded: ['success', '成功'],
+  partial: ['warning', '有异常'],
+  failed: ['error', '失败'],
+  interrupted: ['default', '已中断'],
+};
+
+function SettingsDialog({ app, close, saved }: {
+  app?: MiniProgram;
+  close: () => void;
+  saved: () => void;
+}) {
+  const [form] = Form.useForm<Fields>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const mode = Form.useWatch('mode', form);
+  const ordersEnabled = Form.useWatch('orders_enabled', form);
+  const shippingEnabled = Form.useWatch('shipping_enabled', form);
+  const shipping = app?.orders?.shipping;
+
+  async function save(values: Fields) {
+    const orders: Orders = values.orders_enabled ? {
+      shipping: values.shipping_enabled && values.time
+        ? { time: values.time.format('HH:mm'), item_description: values.item_description!.trim() }
+        : null,
+    } : null;
+    const credential = values.mode === 'secret' ? { mode: 'secret', app_secret: values.app_secret?.trim() } : {
+      mode: 'url', url: values.url?.trim(), bearer_token: values.bearer_token?.trim() || undefined,
+    };
+    setBusy(true);
+    setError('');
+    try {
+      await request(app ? `${endpoint}/${app.appid}/orders` : endpoint, {
+        method: app ? 'PUT' : 'POST',
+        body: app ? { orders } : { appid: values.appid.trim(), name: values.name.trim(), credential, orders },
+      });
+      saved();
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : '保存失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal open centered title={app ? '订单设置' : '添加小程序'} okText={app ? '保存' : '添加'} cancelText="取消"
+    confirmLoading={busy} closable={!busy} mask={{ closable: !busy }} keyboard={!busy}
+    cancelButtonProps={{ disabled: busy }} onCancel={close} onOk={() => form.submit()}>
+    <Form form={form} layout="vertical" autoComplete="off" disabled={busy} onFinish={save} initialValues={{
+      mode: 'url', orders_enabled: Boolean(app?.orders), shipping_enabled: Boolean(shipping),
+      item_description: shipping?.item_description,
+      time: shipping ? dayjs(`2000-01-01T${shipping.time}:00`) : undefined,
+    }}>
+      {!app && <>
+        <Form.Item label="小程序名称" name="name" rules={[{ ...required, whitespace: true }]}>
+          <Input maxLength={120} />
+        </Form.Item>
+        <Form.Item label="AppID" name="appid" rules={[required, {
+          transform: (value: string) => value?.trim(), pattern: /^wx[0-9a-f]{16}$/, message: '请输入有效的小程序 AppID',
+        }]}>
+          <Input maxLength={18} />
+        </Form.Item>
+        <Form.Item label="access_token 获取方式" name="mode" rules={[required]}>
+          <Radio.Group options={[{ value: 'url', label: 'URL 地址' }, { value: 'secret', label: 'AppSecret' }]} />
+        </Form.Item>
+        {mode === 'secret' ? (
+          <Form.Item label="AppSecret" name="app_secret" preserve={false} rules={[{ ...required, whitespace: true }]}>
+            <Input.Password maxLength={256} />
+          </Form.Item>
+        ) : <>
+          <Form.Item label="取令牌地址" name="url" preserve={false} rules={[required, {
+            transform: (value: string) => value?.trim(), pattern: /^https:\/\/\S+$/i, message: '请输入完整的 HTTPS 地址',
+          }]}>
+            <Input placeholder="https://" maxLength={2048} />
+          </Form.Item>
+          <Form.Item label="Bearer Token（选填）" name="bearer_token" preserve={false}>
+            <Input.Password maxLength={2048} />
+          </Form.Item>
+        </>}
+      </>}
+      <Form.Item name="orders_enabled" valuePropName="checked">
+        <Checkbox>订单发货</Checkbox>
+      </Form.Item>
+      {ordersEnabled && <>
+        <Form.Item name="shipping_enabled" valuePropName="checked">
+          <Checkbox>自动上报发货</Checkbox>
+        </Form.Item>
+        {shippingEnabled && <>
+          <Form.Item label="商品描述" name="item_description" rules={[{ ...required, whitespace: true }]}>
+            <Input placeholder="例如，煲珠公物料" maxLength={120} />
+          </Form.Item>
+          <Form.Item label="每日执行时间（北京时间）" name="time" rules={[required]}>
+            <TimePicker format="HH:mm" />
+          </Form.Item>
+          <Typography.Text type="secondary">到点向微信上报所有待发货订单，采用统一发货、同城配送。</Typography.Text>
+        </>}
+      </>}
+      {error && <Alert type="error" showIcon title={error} />}
+    </Form>
+  </Modal>;
+}
+
+function MetricValue({ label, metric, suffix, disabled, action }: {
+  label: string; metric?: Metric | null; suffix: string; disabled?: boolean; action?: ReactNode;
+}) {
+  return <div className="wechat-mini-program-metric">
+    <div className="wechat-mini-program-metric-label">{label}</div>
+    <div className="wechat-mini-program-metric-value">
+      {disabled ? <Badge status="default" text="未开启" /> :
+        <Statistic value={metric?.value ?? '-'} suffix={metric?.value == null ? undefined : suffix} />}
+      {action}
+    </div>
+    {metric?.error && <Typography.Text type="warning">{metric.error}</Typography.Text>}
+  </div>;
+}
+
+function ShippingHistoryDialog({ app, close, reload }: { app: MiniProgram; close: () => void; reload: number }) {
+  const [page, setPage] = useState(1);
+  const [sort, setSort] = useState<{ field: 'started_at' | 'finished_at'; order: 'ascend' | 'descend' } | null>(null);
+  const prefix = endpoint + '/' + app.appid;
+  const history = useResource<ShippingRun[]>(prefix + '/shipping-runs' + query({
+    page, order_by: sort?.field ?? 'started_at', sort: sort?.order === 'ascend' ? 'asc' : 'desc', refresh: reload || undefined,
+  }), true);
+  const total = typeof history.meta.total === 'number' ? history.meta.total : 0;
+  const columns: TableProps<ShippingRun>['columns'] = [
+    { title: '任务ID', dataIndex: 'business_date', width: 240, render: (date: string) => `${app.appid}/${date}` },
+    { title: '状态', dataIndex: 'status', width: 92, render: (status: ShippingRun['status']) => {
+      const [color, label] = statusLabels[status];
+      return <Tag color={color}>{label}</Tag>;
+    } },
+    { title: '处理订单', dataIndex: 'processed', align: 'right' as const },
+    { title: '成功', dataIndex: 'succeeded', align: 'right' as const },
+    { title: '失败', dataIndex: 'failed', align: 'right' as const },
+    { title: '待核实', dataIndex: 'unconfirmed', align: 'right' as const },
+    ...(['started_at', 'finished_at'] as const).map((field) => ({
+      title: field === 'started_at' ? '开始时间' : '结束时间', dataIndex: field, key: field,
+      width: 168, render: renderTime, sorter: true, sortOrder: sort?.field === field ? sort.order : null,
+      sortDirections: ['descend', 'ascend', 'descend'] as ('ascend' | 'descend')[],
+    })),
+  ];
+  return <Modal open centered title={app.name + ' · 发货任务记录'} width={1080} footer={null} onCancel={close}>
+    {history.error && <Alert type="warning" showIcon title={history.error.message} style={{ marginBottom: 12 }} />}
+    <Table<ShippingRun> size="small" rowKey="business_date" dataSource={history.data ?? []}
+      columns={columns} scroll={{ x: 960 }} loading={history.loading} locale={{ emptyText: '暂无上报任务记录' }}
+      pagination={{ current: page, pageSize: 10, total, showSizeChanger: false, hideOnSinglePage: true }}
+      onChange={(pagination, _filters, sorter, extra) => {
+        if (extra.action === 'paginate') setPage(pagination.current ?? 1);
+        if (extra.action === 'sort' && !Array.isArray(sorter) && sorter.order
+          && (sorter.field === 'started_at' || sorter.field === 'finished_at')) {
+          setSort({ field: sorter.field, order: sorter.order });
+          setPage(1);
+        }
+      }} />
+  </Modal>;
+}
+
+function MiniProgramCard({ app, reload, openSettings, openHistory }: {
+  app: MiniProgram; reload: number;
+  openSettings: () => void; openHistory: () => void;
+}) {
+  const prefix = endpoint + '/' + app.appid;
+  const overview = useResource<Overview>(prefix + '/overview' + query({ refresh: reload || undefined }));
+  const { data } = overview;
+  const connected = Boolean(data?.connected);
+  const metric = (value: Metric | null | undefined) => overview.error || !data ? null : connected ? value : null;
+  const connectionLabel = overview.error ? '连接失败' : connected ? '已连接' : data ? '连接失败' : '查询中';
+  const connectionColor = overview.error || data ? (connected ? 'success' : 'error') : 'default';
+  const shipping = app.orders?.shipping;
+  const pendingLabel = shipping
+    ? `待发货订单（${dayjs(`2000-01-01T${shipping.time}:00`).locale('en').format('h:mm A')}）`
+    : '待发货订单';
+  return <Card className="wechat-mini-program-card" size="small">
+    <div className="wechat-mini-program-heading">
+      <div className="wechat-mini-program-identity">
+        <Typography.Text strong>{app.name}</Typography.Text>
+        <Tag color={connectionColor}>{connectionLabel}</Tag>
+        <div className="wechat-mini-program-appid">
+          <Typography.Text type="secondary" title={app.appid}>{maskAppId(app.appid)}</Typography.Text>
+          <Button type="text" size="small" title="复制 AppID" aria-label="复制 AppID"
+            icon={<CopyOutlined aria-hidden />} onClick={() => copyAppId(app.appid)} />
+        </div>
+      </div>
+      <Space size={8}>
+        {overview.loading && <Spin size="small" aria-label="正在刷新" />}
+        <Button type="link" size="small" icon={<SettingOutlined aria-hidden />} onClick={openSettings}>设置</Button>
+      </Space>
+    </div>
+    <div className="wechat-mini-program-divider" />
+    {overview.error && <Alert type="error" showIcon title={overview.error.message} style={{ marginBottom: 16 }} />}
+    <div className="wechat-mini-program-metrics">
+      <MetricValue label="手机号快速验证组件余量" metric={metric(data?.quick)} suffix="次" />
+      <MetricValue label="手机号实时验证组件余量" metric={metric(data?.real_time)} suffix="次" />
+      <MetricValue label={pendingLabel} metric={app.orders ? metric(data?.pending) : null} suffix="单" disabled={!app.orders}
+        action={app.orders && <Button type="text" size="small" title="查看发货任务记录" aria-label="查看发货任务记录"
+          icon={<EyeOutlined aria-hidden />} onClick={openHistory} />} />
+    </div>
+  </Card>;
+}
+
+const sortStorageKey = 'wechat-miniprogram-card-order';
+
+function SortDialog({ apps, order, close, change }: {
+  apps: MiniProgram[]; order: string[]; close: () => void; change: (next: string[]) => void;
+}) {
+  const [items, setItems] = useState(order);
+  useEffect(() => setItems(order), [order]);
+  function move(index: number, offset: number) {
+    const target = index + offset;
+    if (target < 0 || target >= items.length) return;
+    const next = [...items];
+    [next[index], next[target]] = [next[target], next[index]];
+    setItems(next);
+    change(next);
+  }
+  return <Modal open centered title="自定义小程序排序" okText="完成" cancelButtonProps={{ style: { display: 'none' } }} onOk={close} onCancel={close}>
+    <Space orientation="vertical" size={8} style={{ display: 'flex' }}>
+      {items.map((appid, index) => <div className="wechat-sort-row" key={appid}>
+        <Typography.Text>{apps.find(app => app.appid === appid)?.name ?? appid}</Typography.Text>
+        <Space size={0}><Button type="text" title="上移" aria-label="上移" icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => move(index, -1)} />
+          <Button type="text" title="下移" aria-label="下移" icon={<ArrowDownOutlined />} disabled={index === items.length - 1} onClick={() => move(index, 1)} /></Space>
+      </div>)}
+    </Space>
+  </Modal>;
+}
+
+export default function WechatMiniProgramsPage() {
+  const [revision, setRevision] = useState(0);
+  const [dialog, setDialog] = useState<'add' | 'orders' | 'history' | 'sort' | null>(null);
+  const [editing, setEditing] = useState<MiniProgram>();
+  const [historyApp, setHistoryApp] = useState<MiniProgram>();
+  const [manualOrder, setManualOrder] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(sortStorageKey) ?? '[]'); } catch { return []; }
+  });
+  const apps = useResource<MiniProgram[]>(endpoint, true);
+  const appList = apps.data ?? [];
+  const order = useMemo(() => {
+    const known = new Set(appList.map(app => app.appid));
+    const base = manualOrder.filter(appid => known.has(appid));
+    return [...base, ...appList.map(app => app.appid).filter(appid => !base.includes(appid))];
+  }, [appList, manualOrder]);
+  const sortedApps = useMemo(() => order.map(appid => appList.find(app => app.appid === appid))
+    .filter((app): app is MiniProgram => Boolean(app)), [appList, order]);
+  function refresh() {
+    apps.reload();
+    setRevision(value => value + 1);
+  }
+  function saved() {
+    setDialog(null);
+    setEditing(undefined);
+    refresh();
+  }
+  function updateOrder(next: string[]) {
+    setManualOrder(next);
+    localStorage.setItem(sortStorageKey, JSON.stringify(next));
+  }
+
+  return <PageContainer title="组件用量" className="page-heading wechat-mini-programs-page">
+    <Typography.Paragraph type="secondary" className="wechat-mini-programs-intro">查看已接入微信小程序的手机号组件余量、待发货订单及订单上报任务记录。</Typography.Paragraph>
+    <Space wrap className="wechat-mini-programs-toolbar">
+      <Button icon={<ReloadOutlined aria-hidden />} aria-label="刷新" onClick={refresh}>刷新</Button>
+      <Button onClick={() => setDialog('sort')}>排序</Button>
+      <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => setDialog('add')}>新增小程序</Button>
+    </Space>
+    {apps.error && <Alert showIcon type="error" title={apps.error.message}
+      action={<Button size="small" onClick={refresh}>重试</Button>} />}
+    {!appList.length && apps.loading && <Spin />}
+    {!appList.length && !apps.loading && !apps.error && <Card>
+      <Empty description="还没有接入的小程序">
+        <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => setDialog('add')}>添加小程序</Button>
+      </Empty>
+    </Card>}
+    {!!appList.length && <div className="wechat-mini-programs-cards">
+      {sortedApps.map(app => <MiniProgramCard key={app.appid} app={app} reload={revision}
+        openSettings={() => { setEditing(app); setDialog('orders'); }}
+        openHistory={() => { setHistoryApp(app); setDialog('history'); }} />)}
+    </div>}
+    {dialog === 'sort' && <SortDialog apps={appList} order={order} close={() => setDialog(null)} change={updateOrder} />}
+    {dialog === 'history' && historyApp && <ShippingHistoryDialog app={historyApp} reload={revision} close={() => { setDialog(null); setHistoryApp(undefined); }} />}
+    {dialog === 'add' && <SettingsDialog close={() => setDialog(null)} saved={saved} />}
+    {dialog === 'orders' && editing && <SettingsDialog app={editing} close={() => { setDialog(null); setEditing(undefined); }} saved={saved} />}
+  </PageContainer>;
+}

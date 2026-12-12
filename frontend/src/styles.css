@@ -269,6 +269,48 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .table-action-button.ant-btn:not(:disabled):not(.ant-btn-dangerous) { color: #595959; }
 .table-action-button.ant-btn:not(:disabled):not(.ant-btn-dangerous):is(:hover, :focus-visible) { color: var(--app-primary); }
 
+.wechat-mini-programs-page .ant-pro-page-container-children-container { padding-bottom: 24px; }
+.wechat-mini-programs-intro { margin: -8px 0 16px; }
+.wechat-mini-programs-page .wechat-mini-programs-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 16px;
+}
+.wechat-mini-programs-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.wechat-mini-program-card .ant-card-body { padding: 24px; }
+.wechat-mini-program-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.wechat-mini-program-identity, .wechat-mini-program-appid { display: flex; align-items: center; }
+.wechat-mini-program-identity { min-width: 0; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.wechat-mini-program-identity .ant-tag { margin-inline-end: 0; }
+.wechat-mini-program-appid { gap: 4px; }
+.wechat-mini-program-divider { border-top: 1px solid var(--app-line); margin: 16px 0 20px; }
+.wechat-mini-program-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wechat-mini-program-metric {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  justify-items: center;
+  align-items: center;
+  row-gap: 4px;
+  padding-inline: 8px;
+  text-align: center;
+}
+.wechat-mini-program-metric + .wechat-mini-program-metric { border-inline-start: 1px solid var(--app-line); }
+.wechat-mini-program-metric-label { align-self: start; color: var(--app-muted); }
+.wechat-mini-program-metric-value { display: flex; align-items: center; gap: 4px; }
+.wechat-mini-program-metric-value .ant-statistic-content { font-variant-numeric: tabular-nums; }
+@media (max-width: 575px) {
+  .wechat-mini-program-metrics { grid-template-columns: minmax(0, 1fr); }
+  .wechat-mini-program-metric + .wechat-mini-program-metric {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--app-line);
+    margin-block-start: 12px;
+    padding-block-start: 12px;
+  }
+}
+.wechat-sort-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--app-line); }
+.wechat-sort-row:last-child { border-bottom: 0; }
+
 /* 采集任务详情与历史的同弹窗页面切换。 */
 .tencent-cost-job-viewport { overflow: hidden; }
 .tencent-cost-job-view-history { animation: tencent-cost-job-slide-in 240ms ease-out; }

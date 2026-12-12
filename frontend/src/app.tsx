@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { RunTimeLayoutConfig } from '@umijs/max';
 import { Link } from '@umijs/max';
 import { Button, ConfigProvider, Space, theme } from 'antd';
-import { ApartmentOutlined, ShopOutlined, CloudOutlined, BgColorsOutlined, BookOutlined, SettingOutlined, InfoCircleOutlined, QuestionCircleOutlined, GlobalOutlined, RobotOutlined, ExportOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, ShopOutlined, CloudOutlined, BgColorsOutlined, BookOutlined, SettingOutlined, InfoCircleOutlined, QuestionCircleOutlined, GlobalOutlined, RobotOutlined, ExportOutlined, WechatOutlined } from '@ant-design/icons';
 import { AdminActions } from './components/AdminActions';
 import { useWorkspaceSettings } from './components/WorkspaceSettings';
 import { Providers } from './components/Providers';
@@ -43,6 +43,7 @@ export const layout: RunTimeLayoutConfig = () => {
       const stores = items.filter(item => item.path === '/stores');
       const tencent = items.filter(item => item.path?.startsWith('/tencent/'));
       const system = items.filter(item => ['/settings', '/system-info', '/jd/authorizations'].includes(item.path ?? ''));
+      const wechat = items.filter(item => item.path === '/wechat/miniprograms');
       const thirdParty = items.filter(item => item.path?.startsWith('/third-party/'));
       const aiTools = items.filter(item => item.path?.startsWith('/ai-tools/'));
       const examples = items.filter(item => item.path?.startsWith('/examples/'));
@@ -50,6 +51,7 @@ export const layout: RunTimeLayoutConfig = () => {
       return [
         { path: '/organization-management', name: '组织管理', icon: <ApartmentOutlined />, children: organization },
         { path: '/store-management', name: '门店管理', icon: <ShopOutlined />, children: stores },
+        { path: '/wechat', name: '微信小程序', icon: <WechatOutlined />, children: wechat },
         { path: '/tencent-management', name: '腾讯云管理', icon: <CloudOutlined />, children: tencent },
         { path: '/system', name: '系统管理', icon: <SettingOutlined />, children: system },
         { path: '/third-party', name: '第三方系统', icon: <GlobalOutlined />, children: thirdParty },
