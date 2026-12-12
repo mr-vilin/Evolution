@@ -1,6 +1,6 @@
 """每天按北京时间上报待发货订单。"""
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as time_type, timedelta, timezone
 import logging
 import signal
 from threading import Event
@@ -57,9 +57,12 @@ def exclusive_run(sessions, appid):
 
 
 def due_at(now, app):
-    if not app.orders_enabled or app.shipping_time is None:
+    if not app.is_orders_enabled or app.shipping_time is None:
         return None
-    hour, minute = map(int, app.shipping_time.split(":"))
+    if isinstance(app.shipping_time, time_type):
+        hour, minute = app.shipping_time.hour, app.shipping_time.minute
+    else:
+        hour, minute = map(int, app.shipping_time.split(":"))
     local = now.replace(tzinfo=timezone.utc).astimezone(BEIJING)
     slot = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
     utc_slot = slot.astimezone(timezone.utc).replace(tzinfo=None)
@@ -129,7 +132,8 @@ class ShippingWorker:
             else:
                 db.add(WechatShippingRun(
                     appid=appid, business_date=day, started_at=now, status="running",
-                    inputs={"shipping_time": app.shipping_time, "item_description": app.item_description,
+                    inputs={"shipping_time": app.shipping_time.strftime("%H:%M") if app.shipping_time else None,
+                            "item_description": app.item_description,
                             "delivery_mode": 1, "logistics_type": 2, "order_state": 1},
                     processed=0, succeeded=0, failed=0, unconfirmed=0,
                 ))
@@ -161,7 +165,7 @@ class ShippingWorker:
                     precheck_failed = False
                 with transaction() as db:
                     current = db.get(WechatMiniProgram, appid, with_for_update=True)
-                    changed = not current.orders_enabled or (
+                    changed = not current.is_orders_enabled or (
                         current.shipping_time, current.item_description, current.schedule_updated_at
                     ) != (app.shipping_time, app.item_description, app.schedule_updated_at)
                     if not changed:

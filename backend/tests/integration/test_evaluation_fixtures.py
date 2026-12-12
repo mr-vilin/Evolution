@@ -172,7 +172,7 @@ def test_reset_clears_all_runtime_audit_identity_and_self_referencing_rows(evalu
             method='SDK',route='synthetic',outcome='succeeded',started_at=now,returned_at=now,finished_at=now,duration_ms=0))
         appid = 'wx1234567890abcdef'
         db.add(m.WechatMiniProgram(appid=appid, name='清理测试小程序', token_mode='secret',
-            credential_ciphertext='synthetic', orders_enabled=False, schedule_updated_at=now))
+            credential_ciphertext='synthetic', is_orders_enabled=False, schedule_updated_at=now))
         db.flush()
         db.add(m.WechatShippingRun(appid=appid, business_date=now.date(), started_at=now, finished_at=now,
             status='succeeded', inputs={}, processed=1, succeeded=1, failed=0, unconfirmed=0))

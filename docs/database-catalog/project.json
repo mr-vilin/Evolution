@@ -70,6 +70,13 @@
       "match": [
         "tencent_*"
       ]
+    },
+    {
+      "name": "微信小程序",
+      "business": "微信后台数据与订单",
+      "match": [
+        "wechat_*"
+      ]
     }
   ],
   "tables": {
@@ -233,6 +240,30 @@
       "basis": "腾讯云调用审计写入记录",
       "evidence": "backend/app/tencent/audit.py",
       "match": "db.add(TencentApiCall"
+    },
+    "wechat_miniprogram": {
+      "status": "启用中",
+      "basis": "微信小程序管理页读取登记配置",
+      "evidence": "backend/app/wechat/router.py",
+      "match": "select(WechatMiniProgram)"
+    },
+    "wechat_shipping_run": {
+      "status": "启用中",
+      "basis": "微信小程序管理页读取发货任务历史",
+      "evidence": "backend/app/wechat/router.py",
+      "match": "select(WechatShippingRun)"
+    },
+    "wechat_shipping_attempt": {
+      "status": "启用中",
+      "basis": "微信发货 Worker 保存逐单上报和回查状态",
+      "evidence": "backend/app/wechat/worker.py",
+      "match": "WechatShippingAttempt"
+    },
+    "wechat_api_call": {
+      "status": "启用中",
+      "basis": "微信管理接口中间件保存调用审计",
+      "evidence": "backend/app/wechat/router.py",
+      "match": "WechatApiCall"
     },
     "login_identity": {
       "status": "启用中",

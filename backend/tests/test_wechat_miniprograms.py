@@ -89,6 +89,14 @@ class WechatResponses:
         return {"errcode": 0, "total": 3, "detailList": records[:2] if params["offset"] == "0" else records[2:]}
 
 
+def test_usage_accepts_wechat_aggregate_shape_for_realtime_component(monkeypatch):
+    client = upstream.WechatClient("wxbdb25e171b178bb0", "secret", {"app_secret": "test-secret"}, "request")
+    monkeypatch.setattr(client, "_call", lambda *_args, **_kwargs: {
+        "errcode": 0, "effectiveAll": "100", "effectiveUse": "37", "total": 0,
+    })
+    assert client.remaining("real_time") == 63
+
+
 @pytest.fixture
 def scenario(sqlite_sessions, monkeypatch):
     sessions = sqlite_sessions

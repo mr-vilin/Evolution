@@ -202,6 +202,9 @@ class WechatClient:
             page = self._call("usage", "/wxa/charge/usage/get", method="GET",
                               params={"spuId": PHONE_SPUS[component], "offset": offset, "limit": 20})
             count, packages = page.get("total"), page.get("detailList")
+            effective_all, effective_use = page.get("effectiveAll"), page.get("effectiveUse")
+            if re.fullmatch(r"[0-9]{1,20}", str(effective_all)) and re.fullmatch(r"[0-9]{1,20}", str(effective_use)):
+                return max(0, int(effective_all) - int(effective_use))
             if packages is None and count == 0:
                 return total
             if type(count) is not int or count < 0 or not isinstance(packages, list):

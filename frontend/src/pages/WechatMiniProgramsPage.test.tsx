@@ -73,10 +73,11 @@ it('switches metrics and shipping records with the radio and refreshes the selec
 
   expect(await screen.findByText('111')).toBeInTheDocument();
   expect(screen.getByRole('radio', { name: first.name })).toBeChecked();
-  expect(screen.queryByText('待发货订单')).not.toBeInTheDocument();
+  expect(screen.getAllByText('待发货订单')).toHaveLength(2);
   await user.click(screen.getByRole('radio', { name: second.name }));
   expect(await screen.findByText('222')).toBeInTheDocument();
-  expect(screen.queryByText('111')).not.toBeInTheDocument();
+  expect(screen.getByText('111')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '查看' }));
   expect(await screen.findByText('2026-12-11 09:00:00')).toBeInTheDocument();
   expect(screen.getByRole('columnheader', { name: '待核实' })).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '刷新' }));

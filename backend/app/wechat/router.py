@@ -1,5 +1,5 @@
 """管理员登记、订单设置和小程序看板。"""
-from datetime import datetime, timezone
+from datetime import datetime, time as time_type, timezone
 import logging
 from time import monotonic
 from typing import Annotated, Generic, Literal, TypeVar
@@ -143,18 +143,18 @@ def _app(db, appid, *, lock=False):
 
 def _view(app):
     orders = None
-    if app.orders_enabled:
+    if app.is_orders_enabled:
         shipping = None
         if app.shipping_time is not None:
-            shipping = ShippingConfig(time=app.shipping_time, item_description=app.item_description)
+            shipping = ShippingConfig(time=app.shipping_time.strftime("%H:%M"), item_description=app.item_description)
         orders = OrderConfig(shipping=shipping)
     return MiniProgram(appid=app.appid, name=app.name, orders=orders)
 
 
 def _apply_orders(app, orders):
     shipping = orders.shipping if orders else None
-    app.orders_enabled = orders is not None
-    app.shipping_time = shipping.time if shipping else None
+    app.is_orders_enabled = orders is not None
+    app.shipping_time = time_type.fromisoformat(shipping.time) if shipping else None
     app.item_description = shipping.item_description if shipping else None
     app.schedule_updated_at = utcnow()
 
@@ -283,11 +283,11 @@ def overview(appid: AppID, request: Request, identity=Depends(_reader), runtime=
         message = _upstream_message(exc)
         result = Overview(checked_at=datetime.now(timezone.utc), connected=False,
                           quick=Metric[str](error=message), real_time=Metric[str](error=message),
-                          pending=Metric[int](error=message) if app.orders_enabled else None)
+                          pending=Metric[int](error=message) if app.is_orders_enabled else None)
     else:
         quick = _metric(lambda: str(client.remaining("quick")))
         real_time = _metric(lambda: str(client.remaining("real_time")))
-        pending = _metric(lambda: len(client.pending_orders())) if app.orders_enabled else None
+        pending = _metric(lambda: len(client.pending_orders())) if app.is_orders_enabled else None
         connected = any(metric is not None and metric["value"] is not None for metric in (quick, real_time, pending))
         result = Overview(checked_at=datetime.now(timezone.utc), connected=connected,
                           quick=quick, real_time=real_time, pending=pending)
