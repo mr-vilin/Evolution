@@ -68,7 +68,7 @@ def upgrade():
     )
 
 
-def downgrade():
+def check_downgrade(source_revision):
     if context.is_offline_mode():
         raise RuntimeError("WECHAT_MINIPROGRAM_DOWNGRADE_REQUIRES_DATA_CHECK")
     if op.get_bind().scalar(sa.text(
@@ -84,7 +84,7 @@ def downgrade():
     # MySQL DDL 会隐式提交，跨版本回退先执行旧迁移的只读保护。
     scripts = ScriptDirectory.from_config(context.config)
     original_target = context.get_revision_argument()
-    downgrades = list(scripts.iterate_revisions(revision, original_target, select_for_downgrade=True))
+    downgrades = list(scripts.iterate_revisions(source_revision, original_target, select_for_downgrade=True))
     target = downgrades[-1].down_revision
     if target != down_revision:
         bind = op.get_bind()
@@ -106,6 +106,11 @@ def downgrade():
             "AND l.object_id=CAST(c.id AS CHAR) AND c.revision=JSON_EXTRACT(l.before_data,'$.revision')) LIMIT 1"
         )):
             raise RuntimeError("TENCENT_COLLECTION_DOWNGRADE_EVIDENCE: 请从升级前备份恢复配置")
+
+
+def downgrade():
+    if not getattr(context.get_context(), "wechat_removal_checked", False):
+        check_downgrade(revision)
     op.drop_table("wechat_api_call")
     op.drop_table("wechat_shipping_attempt")
     op.drop_table("wechat_shipping_run")
