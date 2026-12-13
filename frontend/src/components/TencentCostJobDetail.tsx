@@ -42,14 +42,17 @@ const costStatuses: Record<string, string> = {
   partial_failed: '部分失败，仍有缺口',
   no_work: '无待同步期间',
 };
-export function costJobReason(code?:string | null) {
+export function costJobReason(code?:string | null, granularity?: CostJob['granularity']) {
   if (code==='TENCENT_TIMEOUT') return '腾讯云接口调用超时';
   if (code==='TENCENT_COST_EXECUTOR_LOST') return '执行器失联，结果未知';
   if (code==='TENCENT_RATE_LIMITED') return '腾讯云接口调用频率受限';
   if (code==='TENCENT_UNAVAILABLE') return '腾讯云服务暂不可用';
   if (code==='TENCENT_COLLECTION_DISABLED') return '自动采集已关闭';
   if (code==='TENCENT_COLLECTION_REPLACED') return '已切换到新的自动采集计划';
-  if (code==='TENCENT_COST_ZERO_UNCONFIRMED') return '腾讯云暂未提供可确认的费用';
+  if (code==='TENCENT_COST_NOT_READY') return '腾讯云账单尚未就绪';
+  if (code==='TENCENT_COST_TOTAL_MISMATCH') return '账单金额不一致';
+  if (code==='TENCENT_COST_DETAIL_MISMATCH') return '账单明细不一致';
+  if (code==='TENCENT_COST_ZERO_UNCONFIRMED') return granularity === 'day' ? '单日费用待确认' : '腾讯云暂未提供可确认的费用';
   return code || '-';
 }
 export function costStatusTag(status: string) {
@@ -70,9 +73,10 @@ function displayAmount(value?: string | null) {
   return `${cents < 0n ? '-' : ''}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}元`;
 }
 
-function attemptResult(attempt: Pick<CostAttempt,'status'|'error_code'|'execution_output'|'reconciliation'>, reconciliation?: Reconciliation | null) {
+function attemptResult(attempt: Pick<CostAttempt,'status'|'error_code'|'execution_output'|'reconciliation'>,
+  granularity?: CostJob['granularity'], reconciliation?: Reconciliation | null) {
   if (attempt.status === 'running' || attempt.status === 'pending') return '-';
-  if (attempt.status !== 'succeeded') return costJobReason(attempt.error_code);
+  if (attempt.status !== 'succeeded') return costJobReason(attempt.error_code, granularity);
   const output = attempt.execution_output;
   const check = reconciliation ?? attempt.reconciliation;
   if (check) {
@@ -91,10 +95,10 @@ export function collectionResult(job: CostJob) {
   }
   const latest = job.latest_attempt ?? job.attempts?.at(-1);
   if (job.status === 'running' || (job.status === 'pending' && !latest)) return '-';
-  if (job.status === 'retry_wait' || job.status === 'pending') return costJobReason(latest?.error_code ?? job.error_code);
-  if (job.status === 'stopped' || job.status === 'failed') return costJobReason(job.error_code ?? latest?.error_code);
-  if (latest) return attemptResult(latest, job.status === 'succeeded' ? job.reconciliation : undefined);
-  return attemptResult({status:job.status,error_code:job.error_code,execution_output:null},job.reconciliation);
+  if (job.status === 'retry_wait' || job.status === 'pending') return costJobReason(latest?.error_code ?? job.error_code, job.granularity);
+  if (job.status === 'stopped' || job.status === 'failed') return costJobReason(job.error_code ?? latest?.error_code, job.granularity);
+  if (latest) return attemptResult(latest, job.granularity, job.status === 'succeeded' ? job.reconciliation : undefined);
+  return attemptResult({status:job.status,error_code:job.error_code,execution_output:null},job.granularity,job.reconciliation);
 }
 
 export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job: CostJob; account?: {alias:string;uin:string}; canRerun: boolean; onRerun: (jobId: string) => void }) {
@@ -134,7 +138,7 @@ export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job:
             scroll={{x:900}} columns={[
               {key:'number',title:'执行次数',width:110,render:(_,attempt)=>`第 ${attempt.attempt_no} 次`},
               {key:'status',title:'状态',width:120,render:(_,attempt)=>costStatusTag(attempt.status)},
-              {key:'result',title:'执行结果',render:(_,attempt)=>attemptResult(attempt)},
+              {key:'result',title:'执行结果',render:(_,attempt)=>attemptResult(attempt, job.granularity)},
               {key:'start',title:'执行时间',width:176,render:(_,attempt)=><TencentTime value={attempt.started_at}/>},
               {key:'finish',title:'结束时间',width:176,render:(_,attempt)=><TencentTime value={attempt.finished_at}/>},
             ]} />}

@@ -167,6 +167,13 @@ def read_dashboard(db, account_id, params, *, now=None, view='details', dataset_
     account = db.get(TencentAccount, account_id)
     if account is None:
         raise TencentError('TENCENT_ACCOUNT_NOT_FOUND', '腾讯云账号不存在', 404)
+    extra = {}
+    if view == 'coverage':
+        extra['available_months'] = db.scalars(select(TencentCostPeriod.month).where(
+            TencentCostPeriod.account_id == account_id,
+            TencentCostPeriod.currency == params.currency,
+            TencentCostPeriod.month.between('1970-01', this_month),
+        ).distinct().order_by(TencentCostPeriod.month)).all()
     selected_months = month_list(params.start_month, params.end_month)
     # 所选区间及当前指标的对照期共用同一一致读，避免跨请求拼接费用快照。
     spans = [(shifted_month(params.start_month, -12), params.end_month)]
@@ -354,8 +361,9 @@ def read_dashboard(db, account_id, params, *, now=None, view='details', dataset_
                         for target in [shifted_month(month, offset)]
                     }
         total = sum((row.total for row in selected_periods.values()), Decimal(0))
-        extra = {'metrics': dashboard_metrics(current, period_by_month, product_amounts, last_month_product_names,
-            unidentified_months, complete, compare_reason)} if view == 'overview' else {}
+        if view == 'overview':
+            extra['metrics'] = dashboard_metrics(current, period_by_month, product_amounts, last_month_product_names,
+                unidentified_months, complete, compare_reason)
     all_complete = all(row['status'] == 'complete' for row in months)
     return {'account': {'id': str(account.id), 'uin': account.uin, 'alias': account.alias},
         'start_month': params.start_month, 'end_month': params.end_month, 'currency': params.currency, 'unit': 'yuan',
@@ -365,7 +373,8 @@ def read_dashboard(db, account_id, params, *, now=None, view='details', dataset_
 
 
 @router.get('/accounts/{account_id}/cost-dashboard', operation_id='tencent_cost_dashboard_get',
-    description='账月覆盖视图的 reconciling 表示该账月存在等待执行、等待重试或执行中的核对任务。')
+    description='账月覆盖视图的 available_months 是该账号与币种已有费用记录的全部账月。'
+        'reconciling 表示该账月存在等待执行、等待重试或执行中的核对任务。')
 def get_dashboard(account_id: int, params: Annotated[DashboardViewQuery, Query()], request: Request,
     identity=Depends(require_action('tencent.cost.read')), runtime=Depends(get_runtime)):
     with runtime.sessions.begin() as db:

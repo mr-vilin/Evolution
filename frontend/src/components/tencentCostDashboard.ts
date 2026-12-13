@@ -51,6 +51,10 @@ export interface CostDashboard {
   products: CostProduct[];
   metrics?: CostMetrics;
 }
+
+export interface CostCoverage extends CostDashboard {
+  available_months: string[];
+}
 export const costStatuses: Record<string,string> = {
   complete:'完整月已覆盖', missing:'未同步 / 缺口', not_due:'未到同步日', incomplete:'累计未完整',
   failed_retained:'采集失败，保留上次完整费用', refreshing_retained:'更新中，保留上次完整费用',

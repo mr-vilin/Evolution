@@ -17,7 +17,7 @@ from .access import require_account
 from .credentials import load_credential
 from .errors import TencentError
 from .gateway import TencentGateway, sdk_transport
-from .cost_collector import collect_period, require_month_zero_window, CONTRACT, PERIOD_CONTRACT
+from .cost_collector import collect_period, require_month_zero_window, CONTRACT, PERIOD_CONTRACT, EMPTY_BILL_ZERO_EVIDENCE
 from .cost_calendar import billing_daily_totals, daily_totals
 from .cost_router import utcnow
 from .cost_policy import effective_policy
@@ -257,8 +257,9 @@ class TencentCostWorker:
             attempt = db.scalar(select(TencentSyncAttempt).where(TencentSyncAttempt.id==claim.attempt_id).with_for_update())
             now = self.now()
             self._owned(config, job, attempt, claim, now)
-            if candidate['coverage'].get('zero_evidence'):
-                require_month_zero_window(claim.snapshot,now)
+            zero_evidence = candidate['coverage'].get('zero_evidence')
+            if zero_evidence:
+                require_month_zero_window(claim.snapshot, now, zero_evidence)
             # 配置锁已由_config_gate持有；在其内统一校验整月范围，唯一键不足以防日/月重叠。
             key=claim.snapshot.get('period_key',job.month)
             granularity=claim.snapshot.get('granularity','month')
@@ -269,6 +270,11 @@ class TencentCostWorker:
                 overlaps = list(db.scalars(select(TencentCostPeriod).where(
                     TencentCostPeriod.account_id == job.account_id, TencentCostPeriod.month == job.month,
                     TencentCostPeriod.currency == claim.snapshot['currency']).with_for_update()))
+            if zero_evidence == EMPTY_BILL_ZERO_EVIDENCE:
+                if any(period.total != 0 for period in overlaps):
+                    raise TencentError('TENCENT_COST_TOTAL_MISMATCH', '月度零费用与已采集账单冲突，已保留原费用')
+                if any(period.coverage.get('row_count', 0) > 0 for period in overlaps):
+                    raise TencentError('TENCENT_COST_DETAIL_MISMATCH', '空账单与已采集产品明细冲突，已保留原费用')
             has_month_bill = any(period.granularity == 'month' for period in overlaps)
             # 执行期间已写入整月账单时，补采的日费用只进入日历。
             if daily_fill and (calendar_only or has_month_bill):
