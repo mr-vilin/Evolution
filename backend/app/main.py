@@ -33,10 +33,13 @@ from .tencent.cost_router import router as tencent_cost_router
 from .tencent.audit import TencentAuditMiddleware
 from .tencent.balance import router as tencent_balance_router
 from .tencent.cost_dashboard import router as tencent_dashboard_router
+from .wechat.router import audit_request as wechat_audit_request, router as wechat_router
 
 
 app = FastAPI(title="Evolution", version="1.0.0")
 app.include_router(jd_router)
+app.include_router(wechat_router)
+app.middleware("http")(wechat_audit_request)
 app.include_router(tencent_router)
 app.include_router(tencent_cost_router)
 app.include_router(tencent_balance_router)
@@ -87,6 +90,8 @@ async def database_error_handler(request: Request, exc: SQLAlchemyError):
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
     operation = getattr(request.scope.get('route'), 'operation_id', None)
+    if operation == 'wechat_app_create':
+        return error("VALIDATION_ERROR", "请检查小程序登记信息和凭据", 422)
     if operation in {
         'tencent_account_create', 'tencent_account_update', 'tencent_account_validate',
     }:

@@ -1,6 +1,6 @@
-from datetime import date, datetime
+from datetime import date, datetime, time as time_type
 
-from sqlalchemy import Computed, FetchedValue, JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, text as sql_text
+from sqlalchemy import Computed, FetchedValue, JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, Time, UniqueConstraint, text as sql_text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.ext.compiler import compiles
@@ -374,6 +374,93 @@ class ChangeLog(Base):
     committed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, comment="变更提交时间")
     __table_args__ = (Index("ix_change_log_job_committed", "job_id", "committed_at", "id"),
                       _table_args("数据变更审计日志"))
+
+
+class WechatMiniProgram(Base):
+    __tablename__ = "wechat_miniprogram"
+    appid: Mapped[str] = mapped_column(String(32), primary_key=True, comment="微信小程序 AppID")
+    name: Mapped[str] = mapped_column(String(120), comment="管理页面显示的小程序名称")
+    token_mode: Mapped[str] = mapped_column(String(12), comment="凭据获取方式 url 或 secret")
+    credential_ciphertext: Mapped[str] = mapped_column(Text, comment="加密后的凭据来源配置")
+    is_orders_enabled: Mapped[bool] = mapped_column(_UnsignedBoolean, server_default="0", comment="是否查询待发货订单")
+    shipping_time: Mapped[time_type | None] = mapped_column(Time, comment="北京时间每日上报时刻，空表示暂停自动上报")
+    item_description: Mapped[str | None] = mapped_column(String(120), comment="自动上报使用的商品描述")
+    schedule_updated_at: Mapped[datetime] = mapped_column(DateTime, comment="当前上报计划开始生效的 UTC 时间")
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="小程序登记记录创建 UTC 时间")
+    update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="小程序登记记录最后修改 UTC 时间")
+    __table_args__ = (
+        Index("idx_wx_app_name", "name", "appid"),
+        Index("idx_wx_app_schedule", "is_orders_enabled", "shipping_time", "appid"),
+        _table_args("微信小程序登记。AppID 是微信外部稳定标识，作为自然主键保留")
+    )
+
+    @property
+    def orders_enabled(self) -> bool:
+        """兼容旧内部调用，数据库列遵循 is_xxx 命名。"""
+        return self.is_orders_enabled
+
+    @orders_enabled.setter
+    def orders_enabled(self, value: bool) -> None:
+        self.is_orders_enabled = value
+
+
+class WechatShippingRun(Base):
+    __tablename__ = "wechat_shipping_run"
+    appid: Mapped[str] = mapped_column(String(32), primary_key=True, comment="执行任务的小程序 AppID")
+    business_date: Mapped[date] = mapped_column(Date, primary_key=True, comment="计划所属北京时间日期")
+    started_at: Mapped[datetime] = mapped_column(DateTime, comment="任务开始的 UTC 时间")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, comment="任务结束的 UTC 时间")
+    status: Mapped[str] = mapped_column(String(24), comment="执行状态 running、succeeded、partial、failed 或 interrupted")
+    inputs: Mapped[dict] = mapped_column(JSON, comment="本次任务实际使用的无凭据配置")
+    processed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="已经开始处理的订单数")
+    succeeded: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="已确认上报成功数")
+    failed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="已确认上报失败数")
+    unconfirmed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="上报结果待核实数，含尚在请求中的订单")
+    error_code: Mapped[str | None] = mapped_column(String(64), comment="任务级失败或中断代码")
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="订单上报任务记录创建 UTC 时间")
+    update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="订单上报任务记录最后修改 UTC 时间")
+    __table_args__ = (
+        Index("idx_wx_run_app_start", "appid", "started_at", "business_date"),
+        Index("idx_wx_run_app_finish", "appid", "finished_at", "business_date"),
+        Index("idx_wx_run_status", "appid", "status", "business_date"),
+        _table_args("微信小程序订单上报任务执行记录。AppID 和业务日期组成计划自然主键")
+    )
+
+
+class WechatShippingAttempt(Base):
+    __tablename__ = "wechat_shipping_attempt"
+    appid: Mapped[str] = mapped_column(String(32), primary_key=True, comment="关联任务的小程序 AppID")
+    business_date: Mapped[date] = mapped_column(Date, primary_key=True, comment="关联任务的北京时间日期")
+    transaction_id: Mapped[str] = mapped_column(String(64), primary_key=True, comment="用于防重和回查的微信支付单号")
+    status: Mapped[str] = mapped_column(String(16), comment="订单上报结果 succeeded、failed 或 unconfirmed")
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="订单上报尝试记录创建 UTC 时间")
+    update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="订单上报尝试记录最后修改 UTC 时间")
+    __table_args__ = (
+        Index("idx_wx_attempt_status", "appid", "business_date", "status", "transaction_id"),
+        _table_args("微信小程序逐单上报回查凭据。AppID、业务日期和支付单号组成防重自然主键"),
+    )
+
+
+class WechatApiCall(Base):
+    __tablename__ = "wechat_api_call"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, comment="微信小程序管理接口调用审计事件标识")
+    request_id: Mapped[str] = mapped_column(String(36), comment="本次管理请求关联标识")
+    appid: Mapped[str | None] = mapped_column(String(32), comment="调用涉及的小程序 AppID")
+    actor_id: Mapped[str | None] = mapped_column(SOURCE_ID, comment="已认证管理员开放标识")
+    action: Mapped[str] = mapped_column(String(64), comment="登记的管理接口动作")
+    method: Mapped[str] = mapped_column(String(16), comment="实际 HTTP 方法")
+    route: Mapped[str] = mapped_column(String(255), comment="接口路由模板")
+    status_code: Mapped[int | None] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), comment="已观察到的最终 HTTP 状态码")
+    outcome: Mapped[str] = mapped_column(String(24), comment="调用结果 responded、failed 或 aborted")
+    started_at: Mapped[datetime] = mapped_column(DateTime, comment="请求开始 UTC 时间")
+    finished_at: Mapped[datetime] = mapped_column(DateTime, comment="请求结束 UTC 时间")
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="管理接口审计记录创建 UTC 时间")
+    update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="管理接口审计记录最后修改 UTC 时间")
+    __table_args__ = (
+        Index("idx_wx_api_request", "request_id"),
+        Index("idx_wx_api_app_start", "appid", "started_at"),
+        _table_args("微信小程序管理接口调用审计。UUID 是服务端生成的审计事件标识")
+    )
 
 
 class OperationReceipt(Base):

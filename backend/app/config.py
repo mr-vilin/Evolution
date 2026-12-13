@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     agent_service_token: SecretStr | None = None
     agent_environment: Literal["production", "test"] = "production"
     tencent_credential_encryption_key: SecretStr | None = None
+    wechat_credential_encryption_key: SecretStr | None = None
     jd_callback_key: SecretStr | None = None
     database_url: str | None = None
     session_secret: SecretStr | None = None

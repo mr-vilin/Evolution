@@ -25,6 +25,32 @@ def test_mysql_comment_roundtrip_and_full_alignment(migration_database):
     assert check_schema(engine)['errors'] == []
 
 
+def test_wechat_downgrade_preflights_data_before_altering_schema(migration_database):
+    engine, config = migration_database
+    command.upgrade(config, 'head')
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO wechat_miniprogram "
+            "(appid, name, token_mode, credential_ciphertext, is_orders_enabled, shipping_time, schedule_updated_at) "
+            "VALUES ('wx1234567890abcdef', '演练小程序', 'secret', 'fixture', 1, '22:00:00', UTC_TIMESTAMP())"
+        ))
+    before = schema_snapshot(engine)
+
+    with pytest.raises(RuntimeError, match='WECHAT_MINIPROGRAM_DOWNGRADE_EVIDENCE'):
+        command.downgrade(config, '-2')
+
+    assert schema_snapshot(engine) == before
+    assert database_ready(engine)['schema'] == 'ready'
+
+    command.downgrade(config, '-1')
+    with engine.connect() as connection:
+        record = connection.execute(text('SELECT orders_enabled, shipping_time FROM wechat_miniprogram')).one()
+        assert tuple(record) == (1, '22:00')
+    command.upgrade(config, 'head')
+    assert schema_snapshot(engine) == before
+    assert check_schema(engine)['errors'] == []
+
+
 @pytest.mark.parametrize('checkpoint', ['ADD COLUMN token_digest', 'MODIFY token_digest', 'CREATE UNIQUE INDEX'])
 def test_mysql_session_migration_retry_revokes_old_tokens(migration_database, checkpoint):
     from datetime import datetime
