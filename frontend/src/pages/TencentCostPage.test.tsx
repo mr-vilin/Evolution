@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { App, ConfigProvider, theme } from 'antd';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { TencentCostCalendar } from '../components/TencentCostCalendar';
+import { TencentCostCoverage } from '../components/TencentCostCoverage';
 import { TencentCostPage } from './TencentCostPage';
 
 afterEach(() => {
@@ -37,6 +38,46 @@ it('本月日历已有金额时仍可确认看板缺少的日期', async () => {
   }));
 });
 
+it('账月筛选跳转至有数据的历史范围并禁用缺口月份', async () => {
+  vi.setSystemTime(new Date('2026-12-08T04:00:00Z'));
+  const availableMonths = ['2022-12', '2023-03', '2023-05'];
+  const months = ['2023-03', '2023-04', '2023-05'].map((month, index) => ({
+    month, total:index === 1 ? null : '0.00000000', status:index === 1 ? 'failed' : 'complete',
+    coverage_complete:index !== 1, mom:{value:null}, yoy:{value:null},
+  }));
+  const fetchMock = vi.fn(async (path:string) => new Response(JSON.stringify({data:{
+    available_months:availableMonths,
+    months:months.filter(row => {
+      const query = new URL(path, 'http://localhost').searchParams;
+      return row.month >= query.get('start_month')! && row.month <= query.get('end_month')!;
+    }),
+  }})));
+  vi.stubGlobal('fetch', fetchMock);
+  render(<ConfigProvider theme={{token:{motion:false}}}><TencentCostCoverage accountId="1" canEdit={false}
+    jobsRevision="" onReconcile={vi.fn()} onDailyFill={vi.fn()} /></ConfigProvider>);
+  const start = screen.getByPlaceholderText('开始月份');
+  const end = screen.getByPlaceholderText('结束月份');
+  await waitFor(() => expect(start).toHaveValue('2023-03'));
+  expect(end).toHaveValue('2023-05');
+  expect(await screen.findByText('采集失败 / 缺口')).toBeVisible();
+  fireEvent.click(start);
+  const cells = (month:string) => [...document.querySelectorAll(`td[title="${month}"]`)];
+  await waitFor(() => expect(cells('2023-04').length).toBeGreaterThan(0));
+  expect(cells('2023-04').every(cell => cell.classList.contains('ant-picker-cell-disabled'))).toBe(true);
+  const selectMarch = () => fireEvent.click(cells('2023-03').find(cell => !cell.classList.contains('ant-picker-cell-disabled'))!);
+  expect(cells('2023-05').some(cell => !cell.classList.contains('ant-picker-cell-disabled'))).toBe(true);
+  selectMarch();
+  await waitFor(() => expect(end).toHaveFocus());
+  selectMarch();
+  const marchRequest = expect.stringContaining('start_month=2023-03&end_month=2023-03');
+  await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith(marchRequest, expect.anything()));
+  const requestCount = fetchMock.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', {name:'刷新账月覆盖'}));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(requestCount + 1));
+  expect(fetchMock).toHaveBeenLastCalledWith(marchRequest, expect.anything());
+  expect(end).toHaveValue('2023-03');
+});
+
 it('核对确认可取消，补采提交后返回任务列表', async () => {
   vi.setSystemTime(new Date('2026-12-08T04:00:00Z'));
   const submissions: Array<{path:string; month:string}> = [];
@@ -56,7 +97,7 @@ it('核对确认可取消，补采提交后返回任务列表', async () => {
       data = {id:fillAccepted ? '12' : '11'};
     } else if (path.endsWith('/accounts')) data = [{id:'1', alias:'主账号', uin:'10001', is_enabled:true}];
     else if (path.endsWith('/cost-config')) data = {is_enabled:true, revision:2, reconcile_day:3, latest_eligible_month:month};
-    else if (path.includes('/cost-dashboard')) data = {months:[result]};
+    else if (path.includes('/cost-dashboard')) data = {available_months:[month], months:[result]};
     else if (path.endsWith('/cost-calendar/' + month)) data = {days, currency:'CNY', missing_dates, fillable_dates:missing_dates,
       daily_average:'100.00000000', differs_from_reconciled:true, reconciliation_difference:'-36.50000000'};
     else if (path.includes('/cost-jobs?')) data = fillAccepted ? [{id:'12', month, task_type:'daily_fill', status:'pending'}] : [];
@@ -116,7 +157,7 @@ it.each([true, false])('核对提交不打开详情，状态更新后解除禁�
     if (path.includes('/cost-dashboard')) {
       const active = submitted && !finished;
       if (active) activeReads++;
-      data = {months:[{month, total:'100.00000000', status:'complete', coverage_complete:true,
+      data = {available_months:[month], months:[{month, total:'100.00000000', status:'complete', coverage_complete:true,
         reconciling:active, reconciliation_status:finished && succeeded ? 'reconciled' : 'collected',
         mom:{value:null}, yoy:{value:null}}]};
     }
@@ -162,6 +203,14 @@ it('采集结果展示核对零差额、缺账差额、具体原因和空值', a
       reconciliation: { missing_days: 0, total: '100.00000000', difference: '9007199254740992.12999999' } },
     { id: '6', task_type: 'monthly', period_key: '2026-08', status: 'succeeded',
       reconciliation: { missing_days: 3, total: '100.00000000', difference: null, adjustment_amount: '-1.99999999' } },
+    { id: '7', task_type: 'daily', granularity:'day', period_key:'2026-12-05', status:'retry_wait',
+      latest_attempt:{error_code:'TENCENT_COST_ZERO_UNCONFIRMED'} },
+    { id: '8', task_type: 'manual', granularity:'month', period_key:'2023-04', status:'failed',
+      error_code:'TENCENT_COST_TOTAL_MISMATCH' },
+    { id: '9', task_type: 'manual', granularity:'month', period_key:'2023-01', status:'retry_wait',
+      latest_attempt:{error_code:'TENCENT_COST_NOT_READY'} },
+    { id: '10', task_type: 'manual', granularity:'month', period_key:'2023-02', status:'failed',
+      error_code:'TENCENT_COST_DETAIL_MISMATCH' },
   ];
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     const data = path.endsWith('/accounts') ? [{ id: '1', alias: '主账号', uin: '10001', is_enabled: true }]
@@ -174,6 +223,10 @@ it('采集结果展示核对零差额、缺账差额、具体原因和空值', a
   expect(screen.getByText('核对成功，差额9007199254740992.12元')).toBeVisible();
   expect(screen.getByText('缺账3天，核对差额-1.99元')).toBeVisible();
   expect(screen.getByText('自动采集已关闭')).toBeVisible();
+  expect(screen.getByText('单日费用待确认')).toBeVisible();
+  expect(screen.getByText('账单金额不一致')).toBeVisible();
+  expect(screen.getByText('账单明细不一致')).toBeVisible();
+  expect(screen.getByText('腾讯云账单尚未就绪')).toBeVisible();
   const pendingRow = screen.getByText('2026-12-04').closest('tr');
   expect(pendingRow?.cells[3]).toHaveTextContent(/^\-$/);
 });

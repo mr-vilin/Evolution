@@ -230,6 +230,12 @@ def test_confirmed_zero_and_missing_month_stay_distinct_in_dashboard_export_and_
     assert data['months'][0]['total'] == '0.00000000'
     assert data['months'][1]['mom'] == {'value': None, 'reason': 'zero_denominator'}
     assert data['months'][2]['total'] is None
+    coverage = client.get(path + '/cost-dashboard?start_month=2026-09&end_month=2026-10&view=coverage').json()['data']
+    assert coverage['available_months'] == ['2026-07', '2026-08', '2026-09']
+    assert [row['month'] for row in coverage['months']] == ['2026-09', '2026-10']
+    assert coverage['products'] == []
+    empty_coverage = client.get(path + '/cost-dashboard?start_month=2026-09&end_month=2026-10&view=coverage&currency=USD')
+    assert empty_coverage.json()['data']['available_months'] == []
     overview = client.get(path + '/cost-dashboard?start_month=2026-08&end_month=2026-10&view=overview').json()['data']
     product = next(row for row in overview['products'] if row['business_code'] == 'p_synthetic_a')
     assert product['amounts']['2026-08'] == '0.00000000'

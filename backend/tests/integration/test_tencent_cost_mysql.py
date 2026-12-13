@@ -216,6 +216,86 @@ def test_empty_month_only_clears_old_cost_with_same_month_ready_zero_evidence(co
         assert len(current['items'])==2
 
 
+@pytest.mark.parametrize('month,ready,amount,existing,expected', [
+    ('2023-04', 1, '0', None, None),
+    ('2021-01', 1, '0', None, None),
+    ('2020-12', 1, '0', None, 'TENCENT_COST_ZERO_UNCONFIRMED'),
+    ('2023-04', 0, '0', None, 'TENCENT_COST_NOT_READY'),
+    ('2023-04', 1, '1.23', None, 'TENCENT_COST_TOTAL_MISMATCH'),
+    ('2023-04', 1, '0', '12.00000000', 'TENCENT_COST_TOTAL_MISMATCH'),
+    ('2023-04', 1, '0', '0.00000000', 'TENCENT_COST_DETAIL_MISMATCH'),
+])
+def test_historical_month_rerun_requires_verified_placeholder_zero(cost_http, month, ready, amount, existing, expected):
+    from app.config import get_settings
+    from app.tencent.cost_worker import TencentCostWorker
+
+    client, sessions, account = cost_http
+    enable_cost(client, account)
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    def monthly_response(daily_amount):
+        data = wire(month)['Response']
+        data['Total'], data['Detail'], data['RequestId'] = 0, [], 'historic-analysis'
+        data['TotalDetail']['Total'] = '-'
+        data['TotalDetail']['TimeDetail'][0]['Money'] = daily_amount
+        return json.dumps({'Response': data}).encode()
+
+    def original_response(credential, action, params):
+        if action == 'DescribeAccountBalance':
+            return b'{"Response":{"Uin":10001,"RequestId":"identity-now"}}'
+        assert action == 'DescribeCostExplorerSummary'
+        return monthly_response('0')
+
+    def published_products(credential, action, params):
+        if action == 'DescribeAccountBalance':
+            return original_response(credential, action, params)
+        result = wire(month)['Response']
+        if existing == '0.00000000':
+            amounts = [result['TotalDetail'], *result['Detail']]
+            for row in amounts:
+                row['Total'] = row['TimeDetail'][0]['Money'] = '0'
+        if params['PageNo'] > 1:
+            result['Detail'] = []
+        return json.dumps({'Response': result}).encode()
+
+    if existing is not None:
+        assert run_job(client, sessions, account, 'existing-month', month=month, transport=published_products)['status'] == 'succeeded'
+    original = run_job(client, sessions, account, 'old-invalid', month=month, transport=original_response)
+    assert original['error_code'] == 'TENCENT_COST_AMOUNT_INVALID'
+
+    def verified_zero(credential, action, params):
+        if action == 'DescribeAccountBalance':
+            return original_response(credential, action, params)
+        if action == 'DescribeBillSummaryByProduct':
+            assert month >= '2021-01'
+            assert params == {'BeginTime': month, 'EndTime': month}
+            return json.dumps({'Response': {'Ready': ready, 'SummaryTotal': {'RealTotalCost': amount},
+                'SummaryOverview': [], 'RequestId': 'historic-summary'}}).encode()
+        assert action == 'DescribeCostExplorerSummary'
+        return monthly_response('-')
+
+    rerun = client.post(f"/admin/api/tencent/cost-jobs/{original['id']}/rerun",
+        json={'idempotency_key': 'verified-zero-rerun', 'reason': 'after_fix'})
+    assert rerun.status_code == 202, rerun.text
+    assert TencentCostWorker(sessions, app.dependency_overrides[get_settings](), verified_zero).run_once()
+    result = client.get(rerun.headers['location']).json()['data']
+    coverage = client.get(f'{base}/cost-dashboard?start_month={month}&end_month={month}&view=coverage').json()['data']
+    if expected:
+        assert result['status'] == 'failed' and result['error_code'] == expected
+        assert coverage['available_months'] == ([month] if existing else [])
+        assert coverage['months'][0]['total'] == existing
+        if existing is not None:
+            period = client.get(f'{base}/cost-periods/{month}').json()['data']
+            assert len(period['items']) == 2
+        return
+    assert result['status'] == 'succeeded', result['error_code']
+    assert result['source_job_id'] == original['id']
+    receipt = result['attempts'][0]['execution_output']
+    assert {'historic-analysis', 'historic-summary'} <= set(receipt['request_ids'])
+    assert receipt['total'] == '0.00000000'
+    assert coverage['available_months'] == [month]
+    assert coverage['months'][0]['total'] == '0.00000000'
+
+
 @pytest.mark.parametrize('change,expected', [
     ('epoch','DATASET_CHANGED'),('account','TENCENT_ACCOUNT_UNAVAILABLE'),
     ('credential','TENCENT_CREDENTIAL_CHANGED'),('config','TENCENT_COST_CONFIG_CHANGED'),

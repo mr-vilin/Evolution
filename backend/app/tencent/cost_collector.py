@@ -11,6 +11,7 @@ CONTRACT = 'tencent-cost-month-v1'  # 仅兼容已受理月快照
 PERIOD_CONTRACT = 'tencent-cost-period-v2'
 MAX_ROWS = 10000
 PAGE_SIZE = 100
+EMPTY_BILL_ZERO_EVIDENCE = 'same-month-ready-product-summary-zero-for-empty-analysis'
 
 
 def invalid(code='TENCENT_COST_INVALID'):
@@ -35,8 +36,14 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str, separators=(',', ':')).encode()).hexdigest()
 
 
-def require_month_zero_window(snapshot, now):
+def require_month_zero_window(snapshot, now, evidence=None):
     """零值证据依赖实际查询时仍可取的窗口；冻结快照不能延长源能力。"""
+    if evidence == EMPTY_BILL_ZERO_EVIDENCE:
+        from .cost_scheduler import eligible
+        # 产品费用汇总支持 2021-01 起的整月账单。沿用项目的完整账月开放日期。
+        if '2021-01' <= snapshot['month'] <= eligible(now):
+            return
+        invalid('TENCENT_COST_ZERO_UNCONFIRMED')
     from .cost_history import window
     if snapshot.get('month_zero_eligible') is False or snapshot['month'] < window(now)['month_start']:
         invalid('TENCENT_COST_ZERO_UNCONFIRMED')
@@ -88,18 +95,21 @@ def collect_period(gateway, credential, snapshot, *, clock=time.monotonic, check
         invalid('TENCENT_COST_BOUNDARY_INVALID')
     label = header[0]['Name']
 
-    def amount(row):
+    def amount(row, *, empty_summary=False):
         if not isinstance(row, dict): invalid()
         times = row.get('TimeDetail')
         if not isinstance(times, list) or len(times) != 1 or not isinstance(times[0], dict) or times[0].get('Time') != label:
             invalid('TENCENT_COST_BOUNDARY_INVALID')
-        value = money(row.get('Total'))
-        if value != money(times[0].get('Money')):
+        raw_total, raw_time_amount = row.get('Total'), times[0].get('Money')
+        if empty_summary and raw_total == raw_time_amount == '-':
+            return None
+        value = money(raw_total)
+        if value != money(raw_time_amount):
             invalid('TENCENT_COST_TOTAL_MISMATCH')
         return value
 
     count = first['Total']
-    total = amount(first['TotalDetail'])
+    total = amount(first['TotalDetail'], empty_summary=count == 0 and not first['Detail'])
 
     def bill_metadata(response):
         # ConditionValue 只用于产品编码映射，不是账单一致性的证据。
@@ -137,24 +147,29 @@ def collect_period(gateway, credential, snapshot, *, clock=time.monotonic, check
         invalid('TENCENT_COST_SOURCE_CHANGED')
     with localcontext() as ctx:
         ctx.prec = 64
-        if sum((r['amount'] for r in rows), Decimal(0)) != total:
+        if total is not None and sum((r['amount'] for r in rows), Decimal(0)) != total:
             invalid('TENCENT_COST_TOTAL_MISMATCH')
     zero_evidence = None
     if daily and (not rows or all(row['amount']==0 for row in rows)):
         invalid('TENCENT_COST_ZERO_UNCONFIRMED')
     if count == 0:
-        require_month_zero_window(snapshot,current())
+        zero_evidence = EMPTY_BILL_ZERO_EVIDENCE if total is None else 'same-month-ready-product-summary-zero'
+        require_month_zero_window(snapshot, current(), zero_evidence)
         auxiliary = call('DescribeBillSummaryByProduct', {'BeginTime': month, 'EndTime': month})
         values, summary = auxiliary.get('SummaryOverview'), auxiliary.get('SummaryTotal')
         if type(auxiliary.get('Ready')) is not int or auxiliary['Ready'] != 1 or not isinstance(values, list) or not isinstance(summary, dict):
             invalid('TENCENT_COST_NOT_READY')
-        if total != 0 or money(summary.get('RealTotalCost')) != 0:
+        if total not in (None, 0) or money(summary.get('RealTotalCost')) != 0:
             invalid('TENCENT_COST_TOTAL_MISMATCH')
+        product_conflict = ('TENCENT_COST_TOTAL_MISMATCH' if zero_evidence == EMPTY_BILL_ZERO_EVIDENCE
+                            else 'TENCENT_COST_ZERO_UNCONFIRMED')
         for value in values:
-            if not isinstance(value, dict) or value.get('BillMonth') != month or money(value.get('RealTotalCost')) != 0:
+            if not isinstance(value, dict) or value.get('BillMonth') != month:
                 invalid('TENCENT_COST_ZERO_UNCONFIRMED')
-        require_month_zero_window(snapshot,current())
-        zero_evidence = 'same-month-ready-product-summary-zero'
+            if money(value.get('RealTotalCost')) != 0:
+                invalid(product_conflict)
+        require_month_zero_window(snapshot, current(), zero_evidence)
+        total = Decimal(0)
     candidates = (first.get('ConditionValue') or {}).get('Business', [])
     by_name, by_code = defaultdict(set), defaultdict(set)
     if not isinstance(candidates, list): invalid()

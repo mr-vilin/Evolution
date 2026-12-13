@@ -138,8 +138,8 @@ import pytest
 from datetime import timedelta
 
 
-@pytest.mark.parametrize('empty',[True,False])
-def test_unconfirmed_daily_zero_preserves_prior_cost_without_month_ready_shortcut(cost_http,monkeypatch,empty):
+@pytest.mark.parametrize('empty,total', [(True,'0'), (False,'0'), (True,'-')])
+def test_unconfirmed_daily_zero_preserves_prior_cost_without_month_ready_shortcut(cost_http,monkeypatch,empty,total):
     from app.tencent import cost_router
     from app.tencent.cost_worker import TencentCostWorker
     client,sessions,account=cost_http
@@ -155,7 +155,7 @@ def test_unconfirmed_daily_zero_preserves_prior_cost_without_month_ready_shortcu
         actions.append(a)
         if a=='DescribeAccountBalance':return daily_transport(c,a,p)
         root=json.loads(daily_transport(c,a,p));v=root['Response']
-        v['TotalDetail']['Total']='0';v['TotalDetail']['TimeDetail'][0]['Money']='0'
+        v['TotalDetail']['Total']=total;v['TotalDetail']['TimeDetail'][0]['Money']=total
         if empty:v['Total']=0;v['Detail']=[]
         for row in v['Detail']:row['Total']='0';row['TimeDetail'][0]['Money']='0'
         return json.dumps(root).encode()
