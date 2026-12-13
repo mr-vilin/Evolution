@@ -4,7 +4,8 @@ from decimal import Decimal
 
 from app.config import get_settings
 from app.main import app
-from app.tencent import cost_calendar, cost_router
+from app.persistence.models import TencentSyncJob
+from app.tencent import cost_calendar, cost_dashboard, cost_router
 from app.tencent.cost_scheduler import TencentCostScheduler
 from app.tencent.cost_worker import TencentCostWorker
 from test_tencent_accounts_mysql import tencent_http
@@ -156,6 +157,115 @@ def test_daily_average_excludes_previous_month_and_classifies_thresholds(cost_ht
     assert all(day['average_level'] is None for day in data['days'])
 
 
+def test_current_month_fill_repairs_dashboard_even_when_calendar_has_old_receipt(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = datetime(2026, 12, 2, 4)
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now)
+    config = client.get(base + '/cost-config').json()['data']
+    assert client.put(base + '/cost-config', json={'revision': config['revision'], 'is_enabled': False}).status_code == 200
+    url = base + '/collection-daily-fills'
+    old_fill = client.post(url, json={'month': '2026-12', 'idempotency_key': 'old-fill'})
+    assert old_fill.status_code == 202, old_fill.text
+    old_batch = client.get(old_fill.json()['data']['status_url']).json()['data']
+    with sessions.begin() as db:
+        old_job = db.get(TencentSyncJob, int(old_batch['children'][0]['id']))
+        old_parent = db.get(TencentSyncJob, int(old_batch['id']))
+        # 模拟升级前已受理、仅发布日历回执的任务快照。
+        old_job.snapshot = {key: value for key, value in old_job.snapshot.items() if key != 'publish_billing'}
+        old_parent.snapshot = {key: value for key, value in old_parent.snapshot.items() if key != 'publish_billing'}
+
+    fill = {'month': '2026-12', 'idempotency_key': 'repair-fill', 'confirmed_dates': ['2026-12-01'],
+            'expected_publish_billing': True}
+    active_legacy = client.post(url, json=fill)
+    assert active_legacy.status_code == 409 and 'TENCENT_COST_DAILY_FILL_PENDING' in active_legacy.text
+
+    worker = TencentCostWorker(sessions, app.dependency_overrides[get_settings](), daily_transport, now=lambda: now)
+    assert worker.run_once()
+    calendar_url = base + '/cost-calendar/2026-12'
+    calendar = client.get(calendar_url).json()['data']
+    assert calendar['missing_dates'] == []
+    assert calendar['days'][0]['total'] == '12.00000000'
+    assert calendar['fillable_dates'] == ['2026-12-01']
+
+    stale_mode = client.post(url, json={**fill, 'expected_publish_billing': False})
+    assert stale_mode.status_code == 409 and 'TENCENT_COST_DAILY_GAPS_CHANGED' in stale_mode.text
+    stale = client.post(url, json={**fill, 'confirmed_dates': ['2026-12-02']})
+    assert stale.status_code == 409 and 'TENCENT_COST_DAILY_GAPS_CHANGED' in stale.text
+    accepted = client.post(url, json=fill)
+    assert accepted.status_code == 202, accepted.text
+    duplicate = client.post(url, json={**fill, 'idempotency_key': 'another-click'})
+    assert duplicate.json()['data']['id'] == accepted.json()['data']['id']
+    now += timedelta(days=1)
+    expanded = client.post(url, json={**fill, 'idempotency_key': 'after-midnight',
+                                    'confirmed_dates': ['2026-12-01', '2026-12-02']})
+    assert expanded.status_code == 409 and 'TENCENT_COST_DAILY_FILL_PENDING' in expanded.text
+    now -= timedelta(days=1)
+    assert worker.run_once()
+    batch = client.get(accepted.json()['data']['status_url']).json()['data']
+    assert batch['status'] == 'succeeded'
+    assert batch['missing_daily_dates'] == []
+
+    class DashboardClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.replace(tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cost_dashboard, 'datetime', DashboardClock)
+    query = '?start_month=2026-12&end_month=2026-12'
+    dashboard = client.get(base + '/cost-dashboard' + query + '&view=overview').json()['data']
+    assert dashboard['months'][0]['covered_dates'] == ['2026-12-01']
+    assert dashboard['months'][0]['missing_dates'] == []
+    assert dashboard['metrics']['current_month']['total'] == '12.00000000'
+    assert dashboard['metrics']['current_month']['missing_days'] == 0
+    assert {product['source_name']: product['amounts']['2026-12'] for product in dashboard['products']} == {
+        '样例产品甲': '12.34567890', '样例产品乙': '-0.34567890',
+    }
+    exported = client.get(base + '/cost-export' + query)
+    assert exported.status_code == 200
+    assert '样例产品甲,p_synthetic_a,已映射,12.34567890' in exported.text
+    assert client.get(calendar_url).json()['data']['fillable_dates'] == []
+
+
+def test_current_month_partial_fill_can_retry_only_missing_billing_days(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = datetime(2026, 12, 3, 4)
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now)
+    config = client.get(base + '/cost-config').json()['data']
+    assert client.put(base + '/cost-config', json={'revision': config['revision'], 'is_enabled': False}).status_code == 200
+
+    def unavailable_day(credential, action, params):
+        if params.get('BeginTime', '').startswith('2026-12-02'):
+            return b'{"Response":{"Error":{"Code":"InvalidParameter"},"RequestId":"unavailable-date"}}'
+        return daily_transport(credential, action, params)
+
+    url = base + '/collection-daily-fills'
+    body = {'month': '2026-12', 'idempotency_key': 'partial-billing-fill'}
+    accepted = client.post(url, json=body)
+    assert accepted.status_code == 202, accepted.text
+    settings = app.dependency_overrides[get_settings]()
+    worker = TencentCostWorker(sessions, settings, unavailable_day, now=lambda: now)
+    assert worker.run_once()
+    assert worker.run_once()
+    batch = client.get(accepted.headers['location']).json()['data']
+    assert batch['status'] == 'partial_failed'
+    assert batch['missing_daily_dates'] == ['2026-12-02']
+
+    calendar_url = base + '/cost-calendar/2026-12'
+    calendar = client.get(calendar_url).json()['data']
+    assert calendar['fillable_dates'] == ['2026-12-02']
+    retry = client.post(url, json={**body, 'idempotency_key': 'retry-billing-fill'})
+    assert retry.status_code == 202, retry.text
+    worker = TencentCostWorker(sessions, settings, daily_transport, now=lambda: now)
+    assert worker.run_once()
+    retry_batch = client.get(retry.headers['location']).json()['data']
+    assert [child['period_key'] for child in retry_batch['children']] == ['2026-12-02']
+    period = client.get(base + '/cost-periods/2026-12').json()['data']
+    assert period['total'] == '24.00000000'
+    assert period['covered_dates'] == ['2026-12-01', '2026-12-02']
+
+
 def test_daily_calendar_restores_original_total_and_fills_gaps_without_changing_month(cost_http, monkeypatch):
     client, sessions, account = cost_http
     base = f"/admin/api/tencent/accounts/{account['id']}"
@@ -202,6 +312,10 @@ def test_daily_calendar_restores_original_total_and_fills_gaps_without_changing_
     assert queued['attempt_count'] == 0
     assert queued['first_started_at'] is None and queued['batch_started_at'] is None
     assert all(child['attempt_count'] == 0 and child['latest_attempt'] is None for child in queued['children'])
+    with sessions.begin() as db:
+        # 复现队列中的日账补采开始执行前，整月账单已经提交。
+        billing_child = db.get(TencentSyncJob, int(queued['children'][0]['id']))
+        billing_child.snapshot = {**billing_child.snapshot, 'publish_billing': True}
     for _ in range(29):
         assert worker.run_once()
     assert queried == set(initial['fillable_dates'])

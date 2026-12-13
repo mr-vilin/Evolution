@@ -87,3 +87,11 @@ it('补采历史每个日期一行，显示最新执行结果并限制每页五�
   fireEvent.click(screen.getByTitle('2'));
   expect(dates()).toEqual(['2026-11-06']);
 });
+
+it('单日费用补采部分失败后列出仍缺的日期', () => {
+  render(<App><TencentCostJobDetail canRerun onRerun={vi.fn()} job={{
+    id:'batch', kind:'batch', task_type:'daily_fill', month:'2026-12', status:'partial_failed',
+    finished_at:'2026-12-04T04:00:00Z', missing_daily_dates:['2026-12-01', '2026-12-03'],
+  }} /></App>);
+  expect(screen.getByText('仍缺日期').closest('.ant-descriptions-item')).toHaveTextContent('2026-12-01、2026-12-03');
+});

@@ -18,7 +18,7 @@ from .credentials import load_credential
 from .errors import TencentError
 from .gateway import TencentGateway, sdk_transport
 from .cost_collector import collect_period, require_month_zero_window, CONTRACT, PERIOD_CONTRACT
-from .cost_calendar import daily_totals
+from .cost_calendar import billing_daily_totals, daily_totals
 from .cost_router import utcnow
 from .cost_policy import effective_policy
 from .collection import AUTOMATIC, STOP_REASON
@@ -262,13 +262,20 @@ class TencentCostWorker:
             # 配置锁已由_config_gate持有；在其内统一校验整月范围，唯一键不足以防日/月重叠。
             key=claim.snapshot.get('period_key',job.month)
             granularity=claim.snapshot.get('granularity','month')
-            if job.task_type == 'daily_fill':
+            daily_fill = job.task_type == 'daily_fill'
+            calendar_only = daily_fill and (not claim.snapshot.get('publish_billing') or candidate.get('already_available'))
+            overlaps = []
+            if not calendar_only:
+                overlaps = list(db.scalars(select(TencentCostPeriod).where(
+                    TencentCostPeriod.account_id == job.account_id, TencentCostPeriod.month == job.month,
+                    TencentCostPeriod.currency == claim.snapshot['currency']).with_for_update()))
+            has_month_bill = any(period.granularity == 'month' for period in overlaps)
+            # 执行期间已写入整月账单时，补采的日费用只进入日历。
+            if daily_fill and (calendar_only or has_month_bill):
                 receipt = self._receipt(job, attempt, claim, now, candidate)
                 self._finish(db, config, job, attempt, receipt, now)
                 return receipt
-            overlaps=list(db.scalars(select(TencentCostPeriod).where(TencentCostPeriod.account_id==job.account_id,
-                TencentCostPeriod.month==job.month,TencentCostPeriod.currency==claim.snapshot['currency']).with_for_update()))
-            if granularity=='day' and any(p.granularity=='month' for p in overlaps):
+            if granularity=='day' and has_month_bill:
                 raise TencentError('TENCENT_COST_PERIOD_OVERLAP','该月已有完整月；原冻结日任务不扩大范围，请新建批次复核整月')
             reconciliation = None
             if granularity=='month':
@@ -401,10 +408,15 @@ class TencentCostWorker:
                 credential = load_credential(account, self.settings)
             if claim.snapshot.get('task_type') == 'daily_fill':
                 day = claim.snapshot['period_key']
+                account_id, currency = claim.snapshot['account_id'], claim.snapshot['currency']
                 with self.sessions() as db:
-                    existing = daily_totals(db, claim.snapshot['account_id'], claim.snapshot['currency'], day, day).get(day)
+                    if claim.snapshot.get('publish_billing'):
+                        existing = billing_daily_totals(db, account_id, currency, day, day).get(day)
+                    else:
+                        calendar_day = daily_totals(db, account_id, currency, day, day).get(day)
+                        existing = calendar_day[0] if calendar_day is not None else None
                 if existing is not None:
-                    return self._publish(claim, {'total':existing[0], 'rows':[], 'coverage':{},
+                    return self._publish(claim, {'total':existing, 'rows':[], 'coverage':{},
                                                  'request_ids':[], 'already_available':True})
             gateway = TencentGateway(self.transport, self.sessions, claim.request_id)
             heartbeat_stop=threading.Event()
