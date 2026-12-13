@@ -32,7 +32,15 @@ def confirmed_day(coverage, day):
             and coverage.get('end_exclusive') == (date.fromisoformat(day) + timedelta(days=1)).isoformat() + 'T00:00:00+08:00')
 
 
-def daily_totals(db, account_id, currency, start, end):
+def billing_daily_totals(db, account_id, currency, start, end):
+    periods = db.scalars(select(TencentCostPeriod).where(
+        TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == currency,
+        TencentCostPeriod.granularity == 'day', TencentCostPeriod.period_key.between(start, end),
+    ))
+    return {row.period_key: row.total for row in periods if confirmed_day(row.coverage, row.period_key)}
+
+
+def daily_totals(db, account_id, currency, start, end, billing_totals=None):
     first_month, last_month = start[:7], end[:7]
     totals = {}
     jobs = list(db.scalars(select(TencentSyncJob).where(
@@ -63,12 +71,9 @@ def daily_totals(db, account_id, currency, start, end):
             continue
         if amount.is_finite():
             totals[period] = (amount, 'collected' if job.task_type == 'daily_fill' else 'restored')
-    for row in db.scalars(select(TencentCostPeriod).where(
-        TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == currency,
-        TencentCostPeriod.granularity == 'day', TencentCostPeriod.period_key.between(start, end),
-    )):
-        if confirmed_day(row.coverage, row.period_key):
-            totals[row.period_key] = (row.total, 'collected')
+    if billing_totals is None:
+        billing_totals = billing_daily_totals(db, account_id, currency, start, end)
+    totals.update((day, (amount, 'collected')) for day, amount in billing_totals.items())
     return totals
 
 
@@ -76,12 +81,13 @@ def read_calendar(db, account_id, month, now, currency='CNY'):
     start, end, current = calendar_month(month, now)
     last_date = (end - timedelta(days=1)).isoformat()
     previous_date = (start - timedelta(days=1)).isoformat()
-    totals = daily_totals(db, account_id, currency, previous_date, last_date)
+    billing_totals = billing_daily_totals(db, account_id, currency, previous_date, last_date)
+    totals = daily_totals(db, account_id, currency, previous_date, last_date, billing_totals)
     month_bill = db.scalar(select(TencentCostPeriod).where(
         TencentCostPeriod.account_id == account_id, TencentCostPeriod.currency == currency,
         TencentCostPeriod.period_key == month, TencentCostPeriod.granularity == 'month',
     ))
-    source_start = window(now)['day_start']
+    publish_billing = month == current.strftime('%Y-%m') and month_bill is None
     days, missing = [], []
     first_date = start.isoformat()
     month_amounts = [amount for day, (amount, _) in totals.items() if first_date <= day <= last_date]
@@ -110,8 +116,13 @@ def read_calendar(db, account_id, month, now, currency='CNY'):
                          'source': source, 'trend': trend, 'average_level': average_level, 'future': day >= current})
         difference = (subtotal - month_bill.total if month_bill and complete_basis(month_bill.coverage)
                       and month_bill.coverage.get('reconciled') else None)
+    fill_gaps = missing
+    if publish_billing:
+        fill_gaps = [day['date'] for day in days if not day['future'] and day['date'] not in billing_totals]
+    source_start = window(now)['day_start']
     return {'month': month, 'currency': currency, 'days': days, 'missing_dates': missing,
-            'fillable_dates': [day for day in missing if day >= source_start],
+            'fill_gap_dates': fill_gaps, 'fillable_dates': [day for day in fill_gaps if day >= source_start],
+            'publish_billing': publish_billing,
             'daily_average': format(average, '.8f') if average is not None else None,
             'differs_from_reconciled': difference is not None and difference != 0,
             'reconciliation_difference': format(difference, '.8f') if difference is not None else None}

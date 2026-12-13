@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, ConfigProvider, theme } from 'antd';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { TencentCostCalendar } from '../components/TencentCostCalendar';
 import { TencentCostPage } from './TencentCostPage';
 
 afterEach(() => {
@@ -9,6 +10,31 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sessionStorage.clear();
+});
+
+it('本月日历已有金额时仍可确认看板缺少的日期', async () => {
+  const month = '2026-12';
+  const dates = ['2026-12-01', '2026-12-03'];
+  const fetchMock = vi.fn(async (_path:string, options?:RequestInit) => new Response(JSON.stringify({
+    data: options?.method === 'POST' ? {id:'12'} : {
+      days:dates.map(date => ({date, total:'12.00000000', future:false, average_level:'within_average'})),
+      currency:'CNY', missing_dates:[], fill_gap_dates:dates, fillable_dates:dates,
+      publish_billing:true, daily_average:'12.00000000', differs_from_reconciled:false,
+    },
+  })));
+  vi.stubGlobal('fetch', fetchMock);
+  const onFill = vi.fn();
+  render(<ConfigProvider theme={{token:{motion:false}}}><TencentCostCalendar base="/cost" month={month}
+    canEdit onClose={vi.fn()} onFill={onFill} /></ConfigProvider>);
+  fireEvent.click(await screen.findByRole('button', {name:'补采单日费用'}));
+  const confirmation = within(screen.getByText('确认补采单日费用').closest<HTMLElement>('[role="dialog"]')!);
+  expect(confirmation.getByText('补采成功后，这些日期的费用将计入看板。')).toBeInTheDocument();
+  expect(confirmation.getByText('2026-12-01、2026-12-03')).toBeInTheDocument();
+  fireEvent.click(confirmation.getByRole('button', {name:'开始补采'}));
+  await waitFor(() => expect(onFill).toHaveBeenCalledOnce());
+  expect(fetchMock).toHaveBeenLastCalledWith('/cost/collection-daily-fills', expect.objectContaining({
+    method:'POST', body:expect.stringContaining('"confirmed_dates":["2026-12-01","2026-12-03"],"expected_publish_billing":true'),
+  }));
 });
 
 it('核对确认可取消，补采提交后返回任务列表', async () => {

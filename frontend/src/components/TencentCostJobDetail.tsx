@@ -100,6 +100,7 @@ export function collectionResult(job: CostJob) {
 export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job: CostJob; account?: {alias:string;uin:string}; canRerun: boolean; onRerun: (jobId: string) => void }) {
   const { message } = App.useApp();
   const isDailyFill = job.kind === 'batch' && job.task_type === 'daily_fill';
+  const remainingDates = isDailyFill && job.finished_at ? job.missing_daily_dates : undefined;
   const [view, setView] = useState<'initial' | 'detail' | 'history'>('initial');
   const [reason,setReason] = useState<'after_fix' | 'refresh_result'>('after_fix');
   const [busy,setBusy] = useState(false);
@@ -155,6 +156,7 @@ export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job:
           {key:'executor',label:'执行人',children:job.executor_name?.trim() || '-'},
           {key:'count',label:'执行次数',children:job.attempt_count ?? job.attempts?.length ?? 0},
           {key:'result',label:'执行结果',children:collectionResult(job)},
+          ...(remainingDates?.length ? [{key:'remaining-dates',label:'仍缺日期',children:remainingDates.join('、'),span:'filled' as const}] : []),
           ...(job.reconciliation ? [
             {key:'previous-total',label:'原金额',children:displayAmount(job.reconciliation.previous_total)},
             {key:'check-total',label:'本次金额',children:displayAmount(job.reconciliation.total)},

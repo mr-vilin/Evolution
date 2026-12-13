@@ -13,7 +13,7 @@ type DayExpense = {
 };
 type CalendarData = {
   days:DayExpense[]; currency:string; missing_dates:string[];
-  fillable_dates:string[]; differs_from_reconciled:boolean;
+  fill_gap_dates:string[]; fillable_dates:string[]; publish_billing:boolean; differs_from_reconciled:boolean;
   daily_average:string | null; reconciliation_difference:string | null;
 };
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
@@ -31,17 +31,19 @@ export function TencentCostCalendar({base, month, canEdit, onClose, onFill}: {
   const key = useRef<string | null>(null);
   const firstWeekday = (dayjs(month + '-01').day() + 6) % 7;
   const calendar = result.data;
+  const missingDates = calendar?.publish_billing ? calendar.fill_gap_dates : calendar?.missing_dates;
   const averageBackgrounds = {within_average:token.colorSuccessBg, within_20_percent:token.colorWarningBg,
     over_20_percent:token.colorErrorBg, unavailable:token.colorFillSecondary};
   const trailingDays = (7 - (firstWeekday + (calendar?.days.length ?? 0)) % 7) % 7;
   async function fillDates() {
-    if (busy || !canEdit) return;
+    if (busy || !canEdit || !calendar?.fillable_dates.length) return;
     key.current ??= crypto.randomUUID();
     setBusy(true);
     setError('');
     try {
       await request(base + '/collection-daily-fills', {
-        method:'POST', body:{month, idempotency_key:key.current},
+        method:'POST', body:{month, idempotency_key:key.current, confirmed_dates:calendar.fillable_dates,
+          expected_publish_billing:calendar.publish_billing},
       });
       onFill();
     } catch (failure) {
@@ -65,8 +67,8 @@ export function TencentCostCalendar({base, month, canEdit, onClose, onFill}: {
         {calendar.differs_from_reconciled && <Alert showIcon type="warning"
           title={<>单日费用合计与已核对的整月金额不一致{calendar.reconciliation_difference != null &&
             `，差额 ${costAmount(calendar.reconciliation_difference, calendar.currency).replace('¥', '')} 元`}</>} />}
-        {calendar.missing_dates.length > 0 && <div className="secondary-text">
-          缺{calendar.missing_dates.length}天
+        {Boolean(missingDates?.length) && <div className="secondary-text">
+          {calendar.publish_billing && '看板'}缺{missingDates?.length}天
           {calendar.fillable_dates.length === 0 && '，当前没有可补采的日期'}
         </div>}
         <div className="tencent-cost-calendar-scroll">
@@ -92,7 +94,8 @@ export function TencentCostCalendar({base, month, canEdit, onClose, onFill}: {
     okText="开始补采" cancelText="取消" confirmLoading={busy} okButtonProps={{disabled:!canEdit}}
     closable={!busy} mask={{closable:!busy}} keyboard={!busy} cancelButtonProps={{disabled:busy}}
     onCancel={() => {if (!busy) setConfirmFill(false);}} onOk={() => void fillDates()}>
-    <p>是否补采 {month} 缺失的单日费用？</p>
+    <p>{calendar?.publish_billing ? '补采成功后，这些日期的费用将计入看板。' : `是否补采 ${month} 缺失的单日费用？`}</p>
+    <p>{calendar?.fillable_dates.join('、')}</p>
     {error && <Alert showIcon type="error" title={error} />}
   </Modal></>;
 }

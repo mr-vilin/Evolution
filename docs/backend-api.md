@@ -208,6 +208,8 @@ worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、
 | 手工核对与单日费用 | `POST /accounts/{id}/collection-reconciliations`、`GET /accounts/{id}/cost-calendar/{month}`、`POST /accounts/{id}/collection-daily-fills` | [账月覆盖与比较统一方案](architecture/tencent-data-collection-redesign-2026-12-05.md#账月覆盖与比较统一方案) |
 | 历史范围 | `GET /accounts/{id}/cost-history`；`POST /accounts/{id}/cost-range-preview`；`POST /accounts/{id}/cost-range-batches` | [历史回溯与范围重拉](architecture/tencent-cost-history-implementation-2026-11-17.md) |
 
+单日费用日历返回 `missing_dates`（日历缺口）、`fill_gap_dates`（当前补采用途的全部缺口）、`fillable_dates`（可提交补采的日期）及 `publish_billing`（该次补采可计入当月看板）。补采请求可附 `confirmed_dates` 和 `expected_publish_billing`。范围出现未确认的日期或用途变化时返回 `409 TENCENT_COST_DAILY_GAPS_CHANGED`，页面刷新后可重新确认。未结束批次的日期或用途与确认内容不一致时返回 `409 TENCENT_COST_DAILY_FILL_PENDING`。同一幂等键的重试继续复用已受理任务。
+
 日参数仅用于 daily/weekly 模式；manual/monthly 采集完整到期月。小队列延期沿原父批次和冻结输入推进，延期、阻止和窗口外分别展示；周中发现不扩大上个周日的自动目标，人工范围仍按本次受理时刻。所有既有资格门槛拒绝均保留任务及尝试失败事实，不论尝试是否开始，均不使已提交完整费用失去可比性；真实来源采集失败仍按失败保留旧值并取消完整总额与比较资格。空月零值证明还须在采集和发布时处于实际来源窗口内。修复证据见[本轮审查验证](architecture/tencent-finance-review-fixes-2026-11-17.md)。
 
 ## 京东授权查询

@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 import hashlib
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -319,6 +319,7 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
                 snapshot['scheduled_at']=utcnow().isoformat()+'Z'
                 if daily_fill:
                     snapshot['task_type'] = 'daily_fill'
+                    snapshot['publish_billing'] = source.snapshot.get('publish_billing', False)
                 if reconcile_retry:
                     snapshot['retries_reconciliation']=True
                     if source.task_type == 'reconcile':
@@ -467,6 +468,13 @@ class CollectionMonthAction(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128, strict=True)
 
 
+class DailyFillAction(CollectionMonthAction):
+    confirmed_dates: list[Annotated[str, Field(pattern=r'^\d{4}-\d{2}-\d{2}$', strict=True)]] | None = Field(
+        default=None, min_length=1, max_length=31,
+    )
+    expected_publish_billing: bool | None = Field(default=None, strict=True)
+
+
 def action_config(db, request, account_id, identity):
     epoch = require_dataset(db, lock=True)
     account = require_account(db, account_id, epoch=epoch, lock=True)
@@ -556,7 +564,7 @@ def get_calendar(account_id: int, request: Request,
 
 
 @router.post('/accounts/{account_id}/collection-daily-fills', status_code=202, operation_id='tencent_collection_daily_fill')
-def create_daily_fill(account_id: int, body: CollectionMonthAction, request: Request, response: Response,
+def create_daily_fill(account_id: int, body: DailyFillAction, request: Request, response: Response,
     identity=Depends(require_action('tencent.cost.rerun', write=True)), runtime=Depends(get_runtime)):
     now = utcnow()
     with runtime.sessions.begin() as db:
@@ -570,9 +578,18 @@ def create_daily_fill(account_id: int, body: CollectionMonthAction, request: Req
             TencentSyncJob.month == body.month, TencentSyncJob.finished_at.is_(None),
         ).limit(1).with_for_update())
         if active:
+            active_dates = set(active.snapshot['missing_daily_dates']) - set(active.snapshot['outside_known_source_window'])
+            if ((body.expected_publish_billing is not None
+                    and body.expected_publish_billing != active.snapshot.get('publish_billing', False))
+                    or (body.confirmed_dates is not None and active_dates != set(body.confirmed_dates))):
+                raise TencentError('TENCENT_COST_DAILY_FILL_PENDING', '已有补采范围或用途不同的任务，请等待结束后再补采', 409)
             return action_result(db, active, response, reused_key=key)
         calendar = read_calendar(db, account_id, body.month, now, config.currency)
         dates = calendar['fillable_dates']
+        publish_billing = calendar['publish_billing']
+        if ((body.expected_publish_billing is not None and body.expected_publish_billing != publish_billing)
+                or (body.confirmed_dates is not None and set(dates) - set(body.confirmed_dates))):
+            raise TencentError('TENCENT_COST_DAILY_GAPS_CHANGED', '可补采日期或用途已变化，请刷新日历后重新确认', 409)
         if not dates:
             raise TencentError('TENCENT_COST_NO_DAILY_GAPS', '该月暂无可补采的缺失日期', 409)
         check_queue(db, config, len(dates))
@@ -580,20 +597,22 @@ def create_daily_fill(account_id: int, body: CollectionMonthAction, request: Req
             account_id=account_id, dataset_epoch=epoch, month=body.month, idempotency_key=key, status='pending',
             request_id=request.state.tencent_request_id, snapshot={
                 'request_namespace':'collection-daily-fill-v1', 'execution_identity':'current-admin-allowlist',
-                'actor_id':identity.open_id, 'currency':config.currency,
-                'missing_daily_dates':calendar['missing_dates'],
-                'outside_known_source_window':sorted(set(calendar['missing_dates']) - set(dates)),
+                'actor_id':identity.open_id, 'currency':config.currency, 'publish_billing':publish_billing,
+                'missing_daily_dates':calendar['fill_gap_dates'],
+                'outside_known_source_window':sorted(set(calendar['fill_gap_dates']) - set(dates)),
             })
         db.add(parent)
         db.flush()
         for day in dates:
             child = new_job(db, account, config, epoch, 'daily_fill', day, f'child:{parent.id}:day:{day}',
-                            now, identity.open_id, request.state.tencent_request_id)
+                            now, identity.open_id, request.state.tencent_request_id,
+                            extra={'publish_billing': publish_billing})
             child.parent_job_id = parent.id
             child.queue_deadline_at = now + timedelta(seconds=child.snapshot['policy']['queue_deadline_seconds'])
         db.add(ChangeLog(object_type='tencent_batch', object_id=str(parent.id), source='admin',
                          actor='admin:' + identity.open_id, before_data=None, committed_at=now,
-                         after_data={'action':'daily_fill', 'month':body.month, 'dates':dates, 'status':'pending'}))
+                         after_data={'action':'daily_fill', 'month':body.month, 'dates':dates,
+                                     'publish_billing':publish_billing, 'status':'pending'}))
         return action_result(db, parent, response)
 
 
