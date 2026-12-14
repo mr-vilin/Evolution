@@ -27,14 +27,14 @@
   opacity: 1;
 }
 
-.external-site-ai {
+.external-site-landing {
   display: grid;
   align-content: center;
   justify-items: center;
   gap: 32px;
   padding: 32px 16px;
-  background: var(--site-background);
-  color: var(--site-foreground, #121212);
+  background: var(--site-background, var(--app-canvas));
+  color: var(--site-foreground, var(--app-text));
 }
 
 .external-site-chatgpt { --site-background: #212121; --site-foreground: #fff; }
@@ -42,21 +42,21 @@
 .external-site-deepseek { --site-background: #eef1ff; --site-foreground: #243fbd; }
 .external-site-kimi { --site-background: #002f5b; --site-foreground: #fff; }
 
-.external-site-ai-brand {
+.external-site-landing-brand {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 16px;
 }
 
-.external-site-ai-brand img {
+.external-site-landing-brand img {
   display: block;
   width: 96px;
   height: 96px;
   object-fit: contain;
 }
 
-.external-site-ai h1, .external-site-zhunao h1 {
+.external-site-landing h1, .external-site-zhunao h1 {
   margin: 0;
   font-size: 24px;
   line-height: 32px;

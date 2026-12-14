@@ -12,6 +12,9 @@ import { useResource } from '../services/useResource';
 const endpoint = '/admin/api/wechat/miniprograms';
 type Orders = { shipping: { time: string; item_description: string } | null } | null;
 type MiniProgram = { appid: string; name: string; orders: Orders };
+type MiniProgramSettings = MiniProgram & {
+  credential: { mode: 'url' | 'secret'; masked_url?: string | null; masked_bearer_token?: string | null };
+};
 type Metric = { value: string | number | null; error: string | null };
 type Overview = { checked_at: string; connected: boolean; quick: Metric; real_time: Metric; pending: Metric | null };
 type ShippingRun = {
@@ -57,6 +60,9 @@ const renderTime = (value: string | null) => <Typography.Text type="secondary" s
   {formatTime(value)}
 </Typography.Text>;
 const required = { required: true, message: '请填写此项' };
+const httpsUrl = {
+  transform: (value: string) => value?.trim(), pattern: /^https:\/\/\S+$/i, message: '请输入完整的 HTTPS 地址',
+};
 const statusLabels = {
   running: ['processing', '执行中'],
   succeeded: ['success', '成功'],
@@ -65,15 +71,23 @@ const statusLabels = {
   interrupted: ['default', '已中断'],
 };
 
-function SettingsDialog({ app, close, saved }: {
-  app?: MiniProgram;
+function SettingsDialog({ appid, close, saved }: {
+  appid?: string;
   close: () => void;
   saved: () => void;
 }) {
   const [form] = Form.useForm<Fields>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const mode = Form.useWatch('mode', form);
+  const [showBearerInput, setShowBearerInput] = useState(!appid);
+  const [removeBearer, setRemoveBearer] = useState(false);
+  const settingsPath = appid ? `${endpoint}/${appid}/settings` : null;
+  const settings = useResource<MiniProgramSettings>(settingsPath);
+  const app = settings.data;
+  const currentCredential = app?.credential;
+  const currentUrl = currentCredential?.masked_url;
+  const currentBearer = currentCredential?.masked_bearer_token;
+  const mode = Form.useWatch('mode', form) ?? currentCredential?.mode ?? 'url';
   const ordersEnabled = Form.useWatch('orders_enabled', form);
   const shippingEnabled = Form.useWatch('shipping_enabled', form);
   const shipping = app?.orders?.shipping;
@@ -84,15 +98,24 @@ function SettingsDialog({ app, close, saved }: {
         ? { time: values.time.format('HH:mm'), item_description: values.item_description!.trim() }
         : null,
     } : null;
-    const credential = values.mode === 'secret' ? { mode: 'secret', app_secret: values.app_secret?.trim() } : {
-      mode: 'url', url: values.url?.trim(), bearer_token: values.bearer_token?.trim() || undefined,
-    };
+    const name = values.name.trim();
+    const appSecret = values.app_secret?.trim();
+    const url = values.url?.trim();
+    const bearer = removeBearer ? null : values.bearer_token?.trim() || undefined;
+    const credential = values.mode === 'secret'
+      ? (appSecret ? { mode: 'secret', app_secret: appSecret } : undefined)
+      : (url || bearer !== undefined ? { mode: 'url', url: url || undefined, bearer_token: bearer } : undefined);
+    const ordersChanged = Boolean(orders) !== Boolean(app?.orders)
+      || orders?.shipping?.time !== shipping?.time
+      || orders?.shipping?.item_description !== shipping?.item_description;
     setBusy(true);
     setError('');
     try {
-      await request(app ? `${endpoint}/${app.appid}/orders` : endpoint, {
-        method: app ? 'PUT' : 'POST',
-        body: app ? { orders } : { appid: values.appid.trim(), name: values.name.trim(), credential, orders },
+      await request(settingsPath ?? endpoint, {
+        method: settingsPath ? 'PATCH' : 'POST',
+        body: settingsPath
+          ? { name: name === app?.name ? undefined : name, credential, orders: ordersChanged ? orders : undefined }
+          : { appid: values.appid.trim(), name, credential, orders },
       });
       saved();
     } catch (reason) {
@@ -102,41 +125,61 @@ function SettingsDialog({ app, close, saved }: {
     }
   }
 
-  return <Modal open centered title={app ? '订单设置' : '添加小程序'} okText={app ? '保存' : '添加'} cancelText="取消"
+  const formReady = !appid || Boolean(app);
+  return <Modal open centered title={appid ? '设置' : '添加小程序'} okText={appid ? '保存' : '添加'} cancelText="取消"
     confirmLoading={busy} closable={!busy} mask={{ closable: !busy }} keyboard={!busy}
-    cancelButtonProps={{ disabled: busy }} onCancel={close} onOk={() => form.submit()}>
-    <Form form={form} layout="vertical" autoComplete="off" disabled={busy} onFinish={save} initialValues={{
-      mode: 'url', orders_enabled: Boolean(app?.orders), shipping_enabled: Boolean(shipping),
+    okButtonProps={{ disabled: !formReady }} cancelButtonProps={{ disabled: busy }}
+    onCancel={close} onOk={() => form.submit()}>
+    {settings.loading && <Spin aria-label="正在读取小程序设置" />}
+    {settings.error && <Alert type="error" showIcon title={settings.error.message}
+      action={<Button size="small" onClick={settings.reload}>重试</Button>} />}
+    {formReady && <Form form={form} layout="vertical" autoComplete="off" disabled={busy} onFinish={save} initialValues={{
+      name: app?.name, mode: currentCredential?.mode ?? 'url',
+      orders_enabled: Boolean(app?.orders), shipping_enabled: Boolean(shipping),
       item_description: shipping?.item_description,
       time: shipping ? dayjs(`2000-01-01T${shipping.time}:00`) : undefined,
     }}>
-      {!app && <>
-        <Form.Item label="小程序名称" name="name" rules={[{ ...required, whitespace: true }]}>
-          <Input maxLength={120} />
-        </Form.Item>
+      {appid && <h3 className="wechat-settings-heading">基础设置</h3>}
+      <Form.Item label="小程序名称" name="name" rules={[{ ...required, whitespace: true }]}>
+        <Input maxLength={120} />
+      </Form.Item>
+      {!appid && (
         <Form.Item label="AppID" name="appid" rules={[required, {
           transform: (value: string) => value?.trim(), pattern: /^wx[0-9a-f]{16}$/, message: '请输入有效的小程序 AppID',
         }]}>
           <Input maxLength={18} />
         </Form.Item>
-        <Form.Item label="access_token 获取方式" name="mode" rules={[required]}>
-          <Radio.Group options={[{ value: 'url', label: 'URL 地址' }, { value: 'secret', label: 'AppSecret' }]} />
+      )}
+      <Form.Item label="access_token 获取方式" name="mode" rules={[required]}>
+        <Radio.Group options={[{ value: 'url', label: 'URL 地址' }, { value: 'secret', label: 'AppSecret' }]} />
+      </Form.Item>
+      {mode === 'secret' ? (
+        <Form.Item label="AppSecret" name="app_secret" preserve={false}
+          rules={currentCredential?.mode === 'secret' ? [] : [{ ...required, whitespace: true }]}>
+          <Input.Password autoComplete="new-password" maxLength={256} visibilityToggle={false}
+            placeholder={currentCredential?.mode === 'secret' ? '已配置，填写新值可更换' : undefined} />
         </Form.Item>
-        {mode === 'secret' ? (
-          <Form.Item label="AppSecret" name="app_secret" preserve={false} rules={[{ ...required, whitespace: true }]}>
-            <Input.Password maxLength={256} />
-          </Form.Item>
-        ) : <>
-          <Form.Item label="取令牌地址" name="url" preserve={false} rules={[required, {
-            transform: (value: string) => value?.trim(), pattern: /^https:\/\/\S+$/i, message: '请输入完整的 HTTPS 地址',
-          }]}>
-            <Input placeholder="https://" maxLength={2048} />
-          </Form.Item>
+      ) : <>
+        <Form.Item label="取令牌地址" name="url" preserve={false}
+          rules={currentUrl ? [httpsUrl] : [required, httpsUrl]}>
+          <Input className={currentUrl ? 'wechat-settings-masked-input' : undefined}
+            placeholder={currentUrl ?? 'https://'} maxLength={2048} />
+        </Form.Item>
+        {(currentBearer || showBearerInput) ? <>
           <Form.Item label="Bearer Token（选填）" name="bearer_token" preserve={false}>
-            <Input.Password maxLength={2048} />
+            <Input.Password className={currentBearer && !removeBearer ? 'wechat-settings-masked-input' : undefined}
+              placeholder={removeBearer ? '保存后移除' : currentBearer ?? undefined}
+              autoComplete="new-password" maxLength={2048} visibilityToggle={false} disabled={removeBearer || busy} />
           </Form.Item>
-        </>}
+          {currentBearer && <Button type="link" size="small" className="wechat-settings-inline-action"
+            onClick={() => {
+              if (!removeBearer) form.setFieldValue('bearer_token', '');
+              setRemoveBearer(!removeBearer);
+            }}>{removeBearer ? '撤销移除' : '移除 Bearer Token'}</Button>}
+        </> : <Button type="link" size="small" className="wechat-settings-inline-action"
+          onClick={() => setShowBearerInput(true)}>配置 Bearer Token</Button>}
       </>}
+      {appid && <h3 className="wechat-settings-heading wechat-settings-orders-heading">订单设置</h3>}
       <Form.Item name="orders_enabled" valuePropName="checked">
         <Checkbox>订单发货</Checkbox>
       </Form.Item>
@@ -155,7 +198,7 @@ function SettingsDialog({ app, close, saved }: {
         </>}
       </>}
       {error && <Alert type="error" showIcon title={error} />}
-    </Form>
+    </Form>}
   </Modal>;
 }
 
@@ -235,7 +278,7 @@ function MiniProgramCard({ app, reload, openSettings, openHistory }: {
         <Tag color={connectionColor}>{connectionLabel}</Tag>
         <div className="wechat-mini-program-appid">
           <Typography.Text type="secondary" title={app.appid}>{maskAppId(app.appid)}</Typography.Text>
-          <Button type="text" size="small" title="复制 AppID" aria-label="复制 AppID"
+          <Button className="wechat-mini-program-copy" type="text" size="small" title="复制 AppID" aria-label="复制 AppID"
             icon={<CopyOutlined aria-hidden />} onClick={() => copyAppId(app.appid)} />
         </div>
       </div>
@@ -284,8 +327,8 @@ function SortDialog({ apps, order, close, change }: {
 
 export default function WechatMiniProgramsPage() {
   const [revision, setRevision] = useState(0);
-  const [dialog, setDialog] = useState<'add' | 'orders' | 'history' | 'sort' | null>(null);
-  const [editing, setEditing] = useState<MiniProgram>();
+  const [dialog, setDialog] = useState<'add' | 'settings' | 'history' | 'sort' | null>(null);
+  const [editingAppId, setEditingAppId] = useState<string>();
   const [historyApp, setHistoryApp] = useState<MiniProgram>();
   const [manualOrder, setManualOrder] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem(sortStorageKey) ?? '[]'); } catch { return []; }
@@ -305,7 +348,7 @@ export default function WechatMiniProgramsPage() {
   }
   function saved() {
     setDialog(null);
-    setEditing(undefined);
+    setEditingAppId(undefined);
     refresh();
   }
   function updateOrder(next: string[]) {
@@ -330,12 +373,13 @@ export default function WechatMiniProgramsPage() {
     </Card>}
     {!!appList.length && <div className="wechat-mini-programs-cards">
       {sortedApps.map(app => <MiniProgramCard key={app.appid} app={app} reload={revision}
-        openSettings={() => { setEditing(app); setDialog('orders'); }}
+        openSettings={() => { setEditingAppId(app.appid); setDialog('settings'); }}
         openHistory={() => { setHistoryApp(app); setDialog('history'); }} />)}
     </div>}
     {dialog === 'sort' && <SortDialog apps={appList} order={order} close={() => setDialog(null)} change={updateOrder} />}
     {dialog === 'history' && historyApp && <ShippingHistoryDialog app={historyApp} reload={revision} close={() => { setDialog(null); setHistoryApp(undefined); }} />}
     {dialog === 'add' && <SettingsDialog close={() => setDialog(null)} saved={saved} />}
-    {dialog === 'orders' && editing && <SettingsDialog app={editing} close={() => { setDialog(null); setEditing(undefined); }} saved={saved} />}
+    {dialog === 'settings' && editingAppId && <SettingsDialog appid={editingAppId}
+      close={() => { setDialog(null); setEditingAppId(undefined); }} saved={saved} />}
   </PageContainer>;
 }

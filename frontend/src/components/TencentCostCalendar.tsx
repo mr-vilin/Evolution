@@ -9,7 +9,7 @@ import { costAmount } from './tencentCostDashboard';
 type AverageLevel = 'within_average' | 'within_20_percent' | 'over_20_percent';
 type DayExpense = {
   date:string; total:string | null; average_level:AverageLevel | null;
-  source:'collected' | 'restored' | null; future:boolean;
+  source:'collected' | 'restored' | null; future:boolean; pending_confirmation?:boolean;
 };
 type CalendarData = {
   days:DayExpense[]; currency:string; missing_dates:string[];
@@ -77,10 +77,13 @@ export function TencentCostCalendar({base, month, canEdit, onClose, onFill}: {
             {Array.from({length:firstWeekday}, (_, index) => <div aria-hidden="true" key={`leading-${index}`} />)}
             {calendar.days.map(day => {
               const level = day.average_level ?? 'unavailable';
+              const pending = day.pending_confirmation;
               return <div key={day.date} className="tencent-cost-calendar-day" aria-label={day.date}
-                title={averageLabels[level]} style={{backgroundColor:averageBackgrounds[level]}}>
+                title={pending ? '单日费用待确认' : averageLabels[level]}
+                style={{backgroundColor:pending ? token.colorWarningBg : averageBackgrounds[level]}}>
                 <time dateTime={day.date}>{Number(day.date.slice(-2))}日</time>
-                <span>{day.future && day.total === null ? '未统计' : costAmount(day.total, calendar.currency)}</span>
+                <span>{pending ? '0元' : day.future && day.total === null ? '未统计' : costAmount(day.total, calendar.currency)}</span>
+                {pending && <span className="tencent-cost-calendar-source">单日费用待确认</span>}
                 {day.source === 'restored' && <span className="tencent-cost-calendar-source">原单日采集金额</span>}
               </div>;
             })}

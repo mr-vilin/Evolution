@@ -87,6 +87,7 @@ it('核对确认可取消，补采提交后返回任务列表', async () => {
     reconciliation_status:'collected', mom:{value:'10.0'}, yoy:{value:'-15.0'}};
   const days = Array.from({length:30}, (_, i) => ({date:`${month}-${String(i + 1).padStart(2, '0')}`,
     total:['100.00000000', '120.00000000', null, '0.00000000', '121.00000000'][i] ?? (i === 2 ? null : '100.00000000'),
+    pending_confirmation:i === 2,
     future:false, average_level:i === 2 ? null : i === 1 ? 'within_20_percent' : i === 4 ? 'over_20_percent' : 'within_average'}));
   const missing_dates = [days[2].date];
   vi.stubGlobal('fetch', vi.fn(async (path:string, options?:RequestInit) => {
@@ -122,7 +123,8 @@ it('核对确认可取消，补采提交后返回任务列表', async () => {
   const cellFor = (day:string) => within(within(calendar).getByLabelText(`${month}-${day}`));
   expect(cellFor('01').getByText('¥100.00').parentElement).toHaveStyle({backgroundColor:tokens.colorSuccessBg});
   expect(cellFor('02').getByText('¥120.00').parentElement).toHaveStyle({backgroundColor:tokens.colorWarningBg});
-  expect(cellFor('03').getByText('-').parentElement).toHaveStyle({backgroundColor:tokens.colorFillSecondary});
+  expect(cellFor('03').getByText('0元').parentElement).toHaveStyle({backgroundColor:tokens.colorWarningBg});
+  await waitFor(() => expect(cellFor('03').getByText('单日费用待确认')).toBeVisible());
   expect(cellFor('04').getByText('¥0.00').parentElement).toHaveStyle({backgroundColor:tokens.colorSuccessBg});
   expect(cellFor('05').getByText('¥121.00').parentElement).toHaveStyle({backgroundColor:tokens.colorErrorBg});
   expect(screen.getByText('日均费用：¥100.00')).toBeInTheDocument();
@@ -229,6 +231,47 @@ it('采集结果展示核对零差额、缺账差额、具体原因和空值', a
   expect(screen.getByText('腾讯云账单尚未就绪')).toBeVisible();
   const pendingRow = screen.getByText('2026-12-04').closest('tr');
   expect(pendingRow?.cells[3]).toHaveTextContent(/^\-$/);
+});
+
+it('列表可直接重试，受理结果未知时详情用同一请求标识重试', async () => {
+  const failed = {id:'649', month:'2026-12', task_type:'manual', period_key:'2026-12-13',
+    status:'failed', display_status:'abnormal', granularity:'day', error_code:'TENCENT_COST_ZERO_UNCONFIRMED'};
+  const retried = {id:'650', month:'2026-12', task_type:'manual', period_key:'2026-12-13', status:'pending'};
+  const posts: Array<{idempotency_key:string; reason:string}> = [];
+  vi.stubGlobal('fetch', vi.fn(async (path:string, options?:RequestInit) => {
+    if (path.endsWith('/cost-jobs/649/rerun')) {
+      expect(options?.method).toBe('POST');
+      posts.push(JSON.parse(String(options?.body)));
+      if (posts.length === 1) throw new TypeError('response lost');
+      return new Response(JSON.stringify({data:retried, meta:{}}), {status:202});
+    }
+    let data: unknown = [];
+    if (path.endsWith('/accounts')) data = [{id:'1', alias:'主账号', uin:'10001', is_enabled:true}];
+    if (path.endsWith('/cost-config')) data = {is_enabled:true, revision:2, reconcile_day:3};
+    if (path.includes('/cost-jobs?')) data = posts.length === 2 ? [retried, failed] : [failed];
+    if (path.endsWith('/cost-jobs/649')) data = failed;
+    if (path.endsWith('/cost-jobs/650')) data = retried;
+    return new Response(JSON.stringify({data, meta:{total:Array.isArray(data) ? data.length : 0}}));
+  }));
+  render(<ConfigProvider theme={{token:{motion:false}}}><App><TencentCostPage /></App></ConfigProvider>);
+  const row = within((await screen.findByText('执行异常')).closest('tr')!);
+  const rowDetails = row.getByText('详情').closest('button')!;
+  const rowRetry = row.getByText('重试').closest('button')!;
+  expect(rowDetails.compareDocumentPosition(rowRetry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await act(async ()=>{fireEvent.click(rowRetry);});
+  expect(posts).toHaveLength(1);
+  expect(screen.queryByText('采集任务详情')).toBeNull();
+
+  fireEvent.click(rowDetails);
+  const dialog = within((await screen.findByText('采集任务详情')).closest<HTMLElement>('[role="dialog"]')!);
+  const retry = await dialog.findByText('重试');
+  expect(dialog.queryByText('重跑原因')).toBeNull();
+  await act(async ()=>{fireEvent.click(retry);});
+  expect(await dialog.findByText('等待执行')).toBeInTheDocument();
+  expect(posts).toEqual([
+    {idempotency_key:expect.any(String), reason:'refresh_result'},
+    {idempotency_key:posts[0].idempotency_key, reason:'refresh_result'},
+  ]);
 });
 
 it('采集任务列表每十秒刷新，打开的任务详情只查询一次', async () => {

@@ -34,11 +34,15 @@ it('微信小程序菜单位于腾讯云管理上方，详情页归属对应菜�
   }
 });
 
-it('第三方系统和 AI工具使用对应的嵌入页或品牌入口页', () => {
+it('第三方系统和 AI工具使用对应的嵌入页或浏览器入口页', () => {
   const { result } = renderHook(() => layout({}));
   const { menuData } = getMenuData(routes, undefined, undefined, result.current.menuDataRender);
-  expect(menuData.find(group => group.name === '第三方系统')?.children?.map(page => page.name)).toEqual(['煲览全国', '万店齐发', '珠脑']);
-  expect(menuData.find(group => group.name === 'AI工具')?.children?.map(page => page.name)).toEqual(['ChatGPT', 'Gemini', 'DeepSeek', 'Kimi']);
+  expect(menuData.find(group => group.name === '第三方系统')?.children?.map(page => page.name)).toEqual(['煲览全国', '万店齐发', '珠脑', '中转站']);
+  expect(menuData.find(group => group.name === 'AI工具')?.children?.map(page => page.name)).toEqual(['ChatGPT', 'Gemini', 'DeepSeek', 'Kimi', 'codex重置追踪']);
+  const genericLandingUrls = new Map([
+    ['中转站', 'https://vibe-coding.top/home'],
+    ['codex重置追踪', 'https://codex-resets.com/zh-CN'],
+  ]);
   for (const site of externalSites) {
     expect(getMatchMenu(site.path, menuData, true).map(item => item.key)).toContain(site.path);
     const view = render(<MemoryRouter initialEntries={[site.path]}><ExternalSitePage /></MemoryRouter>);
@@ -51,16 +55,20 @@ it('第三方系统和 AI工具使用对应的嵌入页或品牌入口页', () =
     } else {
       expect(frame).toBeNull();
       expect(within(page).getByRole('heading', { name: site.name === '珠脑' ? '珠脑 BI' : site.name })).toBeTruthy();
-      expect(page.querySelector('img')?.getAttribute('src')).toMatch(/^\/branding\/external\//);
+      if (genericLandingUrls.has(site.name)) {
+        expect(page.querySelector('img')).toBeNull();
+      } else {
+        expect(page.querySelector('img')?.getAttribute('src')).toMatch(/^\/branding\/external\//);
+      }
     }
     const open = within(page).getByRole('link', { name: '在浏览器中打开' });
-    expect(open.getAttribute('href')).toBe(site.url);
+    expect(open.getAttribute('href')).toBe(genericLandingUrls.get(site.name) ?? site.url);
     expect(open.getAttribute('target')).toBe('_blank');
     view.unmount();
   }
 });
 
-it('嵌入菜单点击时收起侧栏，品牌入口菜单仅显示浏览器打开标识', () => {
+it('嵌入菜单点击时收起侧栏，浏览器入口菜单显示打开标识并保留桌面侧栏', () => {
   const { result } = renderHook(() => layout({}));
   const renderItem = result.current.menuItemRender;
   if (typeof renderItem !== 'function') throw new Error('菜单渲染函数未配置');

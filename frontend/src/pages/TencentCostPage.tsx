@@ -10,7 +10,7 @@ import { CopyValue } from '../components/CopyValue';
 import { TencentCostCoverage } from '../components/TencentCostCoverage';
 import { tencentCostAccountLabel, useTencentCostAccount } from '../components/useTencentCostAccount';
 import { TencentTime } from '../components/tencentPresentation';
-import { TencentCostJobDetail, costExecutionStatuses, collectionResult, costStatusTag, costTaskTypes, type CostJob } from '../components/TencentCostJobDetail';
+import { TencentCostJobDetail, canRetryCostJob, costExecutionStatuses, collectionResult, costStatusTag, costTaskTypes, type CostJob } from '../components/TencentCostJobDetail';
 import { query, request } from '../services/http';
 import { useResource } from '../services/useResource';
 import type { TencentAccount } from './TencentAccountsPage';
@@ -29,6 +29,7 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
   const jobs = useResource<CostJob[]>(base+'/cost-jobs'+query({collection:'true',page,page_size:10,task_type:type,status}),true);
   const [jobId,setJobId] = useState<string | null>(null);
   const detail = useResource<CostJob>(jobId ? '/admin/api/tencent/cost-jobs/'+jobId : null,true);
+  const shownJob = detail.data;
   const [open,setOpen] = useState(false);
   const [start,setStart] = useState('');
   const [end,setEnd] = useState('');
@@ -36,6 +37,9 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
   const [configChange, setConfigChange] = useState<ConfigChange | null>(null);
   const [error,setError] = useState('');
   const keys = useRef(new Map<string,string>());
+  const retryKeys = useRef(new Map<string,string>());
+  const retryInFlight = useRef(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const current=config.data;
@@ -85,13 +89,40 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
     finally { setBusy(false); }
   }
 
+  async function retryJob(job: CostJob) {
+    if (!account.is_enabled || !canRetryCostJob(job) || retryInFlight.current) return;
+    const key = retryKeys.current.get(job.id) ?? crypto.randomUUID();
+    retryKeys.current.set(job.id, key);
+    retryInFlight.current = true;
+    setRetryingId(job.id);
+    try {
+      const { data } = await request<CostJob>(`/admin/api/tencent/cost-jobs/${job.id}/rerun`, {
+        method:'POST', body:{idempotency_key:key, reason:'refresh_result'},
+      });
+      retryKeys.current.delete(job.id);
+      setJobId(currentId => currentId === job.id ? data.id : currentId);
+      jobs.reload();
+      message.success(`重试任务 #${data.id} 已受理`);
+    } catch (failure) {
+      message.error(failure instanceof Error ? failure.message : '受理结果未确认，请再次点击重试');
+    } finally {
+      retryInFlight.current = false;
+      setRetryingId(null);
+    }
+  }
+
   const columns: TableColumnsType<CostJob> = [
     {key:'type',title:'任务类型',fixed:'left',width:120,render:(_,job)=>types[job.task_type ?? ''] ?? '历史任务'},
     {key:'period',title:'采集日期',width:160,render:(_,job)=>job.period_key ?? job.month ?? '-'},
     {key:'status',title:'状态',width:180,render:(_,job)=>costStatusTag(job.display_status ?? job.status)},
-    {key:'result',title:'执行结果',width:260,render:(_,job)=>collectionResult(job)},
+    {key:'result',title:'执行结果',width:260,render:(_,job)=>job.display_status === 'abnormal'
+      ? <Space wrap><span>0元</span><span>{collectionResult(job)}</span></Space> : collectionResult(job)},
     {key:'time',title:'执行时间',width:180,render:(_,job)=><TencentTime value={job.batch_started_at ?? job.latest_started_at} />},
-    {key:'detail',title:'操作',fixed:'right',width:96,render:(_,job)=><Button type="link" onClick={()=>setJobId(job.id)}>详情</Button>},
+    {key:'detail',title:'操作',fixed:'right',width:160,render:(_,job)=><Space size={8}>
+      <Button type="link" autoInsertSpace={false} onClick={()=>setJobId(job.id)}>详情</Button>
+      {canRetryCostJob(job) && <Button type="link" autoInsertSpace={false} loading={retryingId === job.id}
+        disabled={!account.is_enabled || retryingId !== null} onClick={()=>void retryJob(job)}>重试</Button>}
+    </Space>},
   ];
   return <Space orientation="vertical" size={24} style={{width:'100%'}}>
     {error && !open && <Alert type="error" showIcon title={error} />}
@@ -123,7 +154,7 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
       ) : configChange && current && <p>确认将 {tencentCostAccountLabel(account)} 的每月对账日从 {current.reconcile_day} 日改为 {configChange.value} 日？已生成的核对任务沿用原计划，后续按新日期安排。</p>}
     </Modal>
     <TencentCostTableCard<CostJob> atPageEnd title="采集任务" rowKey="id" columns={columns}
-      loading={jobs.loading} dataSource={jobs.data ?? []} scroll={{x:1000}}
+      loading={jobs.loading} dataSource={jobs.data ?? []} scroll={{x:1060}}
       pagination={{current:page,pageSize:10,total:Number(jobs.meta.total ?? 0),showSizeChanger:false,onChange:setPage}}>
       <Space wrap style={{marginBottom:16}}>
         <Select allowClear aria-label="任务类型" placeholder="任务类型" style={{width:140}} options={options(types)}
@@ -158,8 +189,9 @@ function CostAccountPanel({account}:{account:TencentAccount}) {
       styles={{header:{borderBottom:`1px solid ${token.colorBorderSecondary}`,paddingBottom:16,marginBottom:16}}} onCancel={()=>setJobId(null)}>
       {detail.data && detail.error && <Alert type="error" showIcon title="刷新任务详情失败" description={detail.error.message} />}
       <ResourceState {...detail} loading={!detail.data && detail.loading} error={detail.data ? null : detail.error}>
-        {detail.data && <TencentCostJobDetail key={jobId} job={detail.data} account={account} canRerun={account.is_enabled}
-        onRerun={id=>{setJobId(id);jobs.reload();}} />}</ResourceState>
+        {shownJob && <TencentCostJobDetail key={jobId} job={shownJob} account={account}
+          retrying={retryingId === shownJob.id} retryDisabled={!account.is_enabled || retryingId !== null}
+          onOpenJob={setJobId} onRetry={()=>void retryJob(shownJob)} />}</ResourceState>
     </Modal>
   </Space>;
 }

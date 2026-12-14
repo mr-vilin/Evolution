@@ -1,8 +1,7 @@
-import { useRef, useState } from 'react';
-import { Alert, App, Button, Descriptions, Form, Select, Space, Table, Tag } from 'antd';
+import { useState } from 'react';
+import { Alert, Button, Descriptions, Space, Table, Tag } from 'antd';
 import { ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons';
 import { decimalValue, formatTencentTime, TencentTime } from './tencentPresentation';
-import { request } from '../services/http';
 
 type Reconciliation = {missing_days:number;total:string;difference:string | null;adjustment_amount?:string;previous_total?:string | null};
 export interface CostAttempt {
@@ -29,6 +28,7 @@ export const costExecutionStatuses = {
   waiting: '等待执行',
   running: '执行中',
   succeeded: '执行成功',
+  abnormal: '执行异常',
   failed: '执行失败',
   stopped: '已停止',
 };
@@ -50,13 +50,17 @@ export function costJobReason(code?:string | null, granularity?: CostJob['granul
   if (code==='TENCENT_COLLECTION_DISABLED') return '自动采集已关闭';
   if (code==='TENCENT_COLLECTION_REPLACED') return '已切换到新的自动采集计划';
   if (code==='TENCENT_COST_NOT_READY') return '腾讯云账单尚未就绪';
+  if (code==='TENCENT_COST_AMOUNT_INVALID') return '账单金额格式异常';
   if (code==='TENCENT_COST_TOTAL_MISMATCH') return '账单金额不一致';
   if (code==='TENCENT_COST_DETAIL_MISMATCH') return '账单明细不一致';
   if (code==='TENCENT_COST_ZERO_UNCONFIRMED') return granularity === 'day' ? '单日费用待确认' : '腾讯云暂未提供可确认的费用';
   return code || '-';
 }
+const statusColors: Record<string, string> = {
+  succeeded:'success', failed:'error', abnormal:'warning', partial_failed:'warning', unknown:'warning', running:'processing',
+};
 export function costStatusTag(status: string) {
-  return <Tag color={status === 'succeeded' ? 'success' : status === 'failed' ? 'error' : status === 'partial_failed' || status === 'unknown' ? 'warning' : status === 'running' ? 'processing' : 'default'}>{costStatuses[status] ?? '未知状态'}</Tag>;
+  return <Tag color={statusColors[status] ?? 'default'}>{costStatuses[status] ?? '未知状态'}</Tag>;
 }
 export const costTaskTypes: Record<string,string> = {
   daily:'每日采集', monthly:'每月核对', manual:'手工采集', reconcile:'手工核对', daily_fill:'补采单日费用',
@@ -101,25 +105,21 @@ export function collectionResult(job: CostJob) {
   return attemptResult({status:job.status,error_code:job.error_code,execution_output:null},job.granularity,job.reconciliation);
 }
 
-export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job: CostJob; account?: {alias:string;uin:string}; canRerun: boolean; onRerun: (jobId: string) => void }) {
-  const { message } = App.useApp();
+export function canRetryCostJob(job: CostJob) {
+  return job.kind !== 'batch' && (job.status === 'failed' || (!job.task_type && job.status === 'succeeded'));
+}
+
+export function TencentCostJobDetail({ job, account, retryDisabled, retrying, onOpenJob, onRetry }: {
+  job: CostJob;
+  account?: {alias:string;uin:string};
+  retryDisabled?: boolean;
+  retrying?: boolean;
+  onOpenJob: (jobId: string) => void;
+  onRetry: () => void;
+}) {
   const isDailyFill = job.kind === 'batch' && job.task_type === 'daily_fill';
   const remainingDates = isDailyFill && job.finished_at ? job.missing_daily_dates : undefined;
   const [view, setView] = useState<'initial' | 'detail' | 'history'>('initial');
-  const [reason,setReason] = useState<'after_fix' | 'refresh_result'>('after_fix');
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState<string | null>(null);
-  const keys = useRef(new Map<string,string>());
-  async function rerun() {
-    const intent = `${job.id}:${reason}`;
-    const key = keys.current.get(intent) ?? crypto.randomUUID(); keys.current.set(intent,key);
-    setBusy(true);setError(null);
-    try {
-      const result = await request<CostJob>(`/admin/api/tencent/cost-jobs/${job.id}/rerun`,{method:'POST',body:{idempotency_key:key,reason}});
-      message.success(`重跑任务 #${result.data.id} 已受理`);onRerun(result.data.id);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '受理结果未确认，请用同一原因重试核实'); }
-    finally { setBusy(false); }
-  }
   if (view === 'history') {
     return <div className="tencent-cost-job-viewport">
       <div key="history" className="tencent-cost-job-view-history">
@@ -133,11 +133,18 @@ export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job:
               {key:'result',title:'执行结果',render:(_,child)=>collectionResult(child)},
               {key:'start',title:'执行时间',width:176,render:(_,child)=><TencentTime value={child.latest_started_at}/>},
               {key:'finish',title:'结束时间',width:176,render:(_,child)=><TencentTime value={child.finished_at ?? child.latest_attempt?.finished_at}/>},
+              ...(job.children?.some(child=>child.display_status === 'abnormal') ? [{
+                key:'action',title:'操作',width:96,render:(_:unknown,child:CostJob)=>child.display_status === 'abnormal'
+                  ? <Button type="link" onClick={()=>onOpenJob(child.id)}>详情</Button> : '-',
+              }] : []),
             ]} /> : <Table<CostAttempt> size="small" rowKey="id" pagination={false}
             dataSource={[...(job.attempts ?? [])].sort((a,b)=>b.attempt_no-a.attempt_no)}
             scroll={{x:900}} columns={[
               {key:'number',title:'执行次数',width:110,render:(_,attempt)=>`第 ${attempt.attempt_no} 次`},
-              {key:'status',title:'状态',width:120,render:(_,attempt)=>costStatusTag(attempt.status)},
+              {key:'status',title:'状态',width:120,render:(_,attempt)=>costStatusTag(
+                job.granularity === 'day' && attempt.status === 'failed' && attempt.error_code === 'TENCENT_COST_ZERO_UNCONFIRMED'
+                  ? 'abnormal' : attempt.status,
+              )},
               {key:'result',title:'执行结果',render:(_,attempt)=>attemptResult(attempt, job.granularity)},
               {key:'start',title:'执行时间',width:176,render:(_,attempt)=><TencentTime value={attempt.started_at}/>},
               {key:'finish',title:'结束时间',width:176,render:(_,attempt)=><TencentTime value={attempt.finished_at}/>},
@@ -159,6 +166,7 @@ export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job:
           {key:'status',label:'状态',children:costStatusTag(job.display_status ?? job.status)},
           {key:'executor',label:'执行人',children:job.executor_name?.trim() || '-'},
           {key:'count',label:'执行次数',children:job.attempt_count ?? job.attempts?.length ?? 0},
+          ...(job.display_status === 'abnormal' ? [{key:'amount',label:'费用',children:'0元'}] : []),
           {key:'result',label:'执行结果',children:collectionResult(job)},
           ...(remainingDates?.length ? [{key:'remaining-dates',label:'仍缺日期',children:remainingDates.join('、'),span:'filled' as const}] : []),
           ...(job.reconciliation ? [
@@ -186,15 +194,13 @@ export function TencentCostJobDetail({ job, account, canRerun, onRerun }: { job:
           {!!job.blocked_months?.length && <Alert type="warning" showIcon title="部分旧账月已达到自动补漏上限" description={`${job.blocked_months.map(item => item.month).join('、')}：请核查权限或历史可查范围，修复后手动重跑对应账月。`} />}
           {(job.deferred_months?.length ?? 0)>0 && <Alert type="warning" showIcon title={`仍有 ${job.deferred_months!.length} 个账月等待本批次后续采集`} description={job.deferred_months!.join('、')} />}
           <Space orientation="vertical" size={8}>{job.children?.map(child => <Space key={child.id} wrap>
-            <span>{child.period_key ?? child.month}{child.granularity==='day' ? '（单日）' : ''}</span>{costStatusTag(child.status)}<span>{child.error_code ?? ''}</span>
-            <Button aria-label={child.period_key ? `查看期间 ${child.period_key}` : `查看账月 ${child.month}`}  onClick={() => onRerun(child.id)}>{child.granularity==='day' ? '查看期间':'查看账月'}</Button>
+            <span>{child.period_key ?? child.month}{child.granularity==='day' ? '（单日）' : ''}</span>{costStatusTag(child.display_status ?? child.status)}<span>{child.display_status === 'abnormal' ? '0元 · 单日费用待确认' : child.error_code ?? ''}</span>
+            <Button aria-label={child.period_key ? `查看期间 ${child.period_key}` : `查看账月 ${child.month}`}  onClick={() => onOpenJob(child.id)}>{child.granularity==='day' ? '查看期间':'查看账月'}</Button>
           </Space>)}</Space>
         </>}
-        {job.kind !== 'batch' && (job.status==='failed' || (!job.task_type && job.status==='succeeded')) && <Form layout="vertical">
-          <Form.Item label="重跑原因"><Select aria-label="重跑原因" value={reason} disabled={busy || !canRerun} onChange={setReason} style={{maxWidth:320}} options={[{value:'after_fix',label:'已修复失败原因'},{value:'refresh_result',label:'重新获取该期间最新结果'}]} /></Form.Item>
-          <Button aria-label="人工重跑" loading={busy} disabled={!canRerun} onClick={() => void rerun()}>人工重跑</Button>
-        </Form>}
-        {error && <Alert type="error" showIcon title={error} />}
+        {canRetryCostJob(job) && <div>
+          <Button autoInsertSpace={false} loading={retrying} disabled={retryDisabled} onClick={onRetry}>重试</Button>
+        </div>}
         {(job.kind !== 'batch' || isDailyFill) && <div className="tencent-cost-job-history-action">
           <Button autoFocus={view === 'detail'} aria-label="执行历史" icon={<ArrowRightOutlined aria-hidden />} iconPlacement="end"
             onClick={() => setView('history')}>执行历史</Button>

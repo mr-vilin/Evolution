@@ -1,6 +1,7 @@
 """数据采集改版，通过真实 HTTP、MySQL 和 worker 验证。"""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 
 from app.config import get_settings
 from app.main import app
@@ -155,6 +156,64 @@ def test_daily_average_excludes_previous_month_and_classifies_thresholds(cost_ht
     data = client.get(url).json()['data']
     assert data['daily_average'] is None
     assert all(day['average_level'] is None for day in data['days'])
+
+
+def test_unconfirmed_day_can_be_rerun_after_month_bill_and_updates_calendar(cost_http, monkeypatch):
+    client, sessions, account = cost_http
+    base = f"/admin/api/tencent/accounts/{account['id']}"
+    now = [datetime(2026, 12, 14, 4)]
+    monkeypatch.setattr(cost_router, 'utcnow', lambda: now[0])
+    settings = app.dependency_overrides[get_settings]()
+
+    def empty_day(credential, action, params):
+        raw = daily_transport(credential, action, params)
+        if params.get('PeriodType') != 'day':
+            return raw
+        result = json.loads(raw)
+        summary = result['Response']['TotalDetail']
+        summary['Total'] = summary['TimeDetail'][0]['Money'] = '-'
+        result['Response'].update(Total=0, Detail=[])
+        return json.dumps(result).encode()
+
+    day = '2026-11-30'
+    created = client.post(base + '/cost-jobs', json={
+        'month':'2026-11', 'day':day, 'idempotency_key':'pending-day',
+    })
+    assert created.status_code == 202, created.text
+    original_url = created.json()['data']['status_url']
+    worker = TencentCostWorker(sessions, settings, empty_day, now=lambda: now[0])
+    for _ in range(3):
+        assert worker.run_once()
+        now[0] += timedelta(minutes=2)
+    original = client.get(original_url).json()['data']
+    assert original['display_status'] == 'abnormal'
+    assert original['error_code'] == 'TENCENT_COST_ZERO_UNCONFIRMED'
+    assert [job['id'] for job in client.get(base + '/cost-jobs?status=abnormal').json()['data']] == [original['id']]
+    assert client.get(base + '/cost-jobs?status=failed').json()['data'] == []
+
+    calendar_url = base + '/cost-calendar/2026-11'
+    calendar = client.get(calendar_url).json()['data']
+    assert calendar['days'][-1]['pending_confirmation'] is True
+    assert calendar['days'][-1]['total'] is None
+    assert calendar['daily_average'] is None
+    assert day in calendar['missing_dates']
+
+    worker = TencentCostWorker(sessions, settings, daily_transport, now=lambda: now[0])
+    month = client.post(base + '/cost-jobs', json={'month':'2026-11', 'idempotency_key':'complete-month'})
+    assert month.status_code == 202, month.text
+    assert worker.run_once()
+    rerun = client.post(original_url + '/rerun', json={'idempotency_key':'refresh-day', 'reason':'refresh_result'})
+    assert rerun.status_code == 202, rerun.text
+    new_job = rerun.json()['data']
+    assert new_job['granularity'] == 'day' and new_job['period_key'] == day
+    assert new_job['source_job_id'] == original['id']
+    assert worker.run_once()
+
+    calendar = client.get(calendar_url).json()['data']
+    assert 'pending_confirmation' not in calendar['days'][-1]
+    assert calendar['days'][-1]['total'] == calendar['daily_average'] == '12.00000000'
+    assert day not in calendar['missing_dates']
+    assert client.get(new_job['status_url']).json()['data']['status'] == 'succeeded'
 
 
 def test_current_month_fill_repairs_dashboard_even_when_calendar_has_old_receipt(cost_http, monkeypatch):

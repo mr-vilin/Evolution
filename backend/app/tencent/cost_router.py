@@ -20,7 +20,7 @@ from .access import require_action, require_dataset, require_account, require_ac
 from .errors import TencentError
 from .credentials import load_credential
 from .cost_policy import CostRunPolicy, effective_policy
-from .cost_calendar import complete_basis, read_calendar
+from .cost_calendar import complete_basis, read_calendar, unconfirmed_daily_job
 from .cost_scheduler import period_snapshot, accept_batch, shifted, next_point, eligible, shanghai
 from .collection import ACTIVE, new_job, pending_reconciliation, manual_months, schedule, stop_automatic
 
@@ -209,8 +209,18 @@ def job_executor_name(db, job):
     return None if name == actor else name
 
 
+def daily_cost_unconfirmed(job):
+    return (job.kind == 'period' and job.status == 'failed' and job.snapshot.get('granularity') == 'day'
+            and job.error_code == 'TENCENT_COST_ZERO_UNCONFIRMED')
+
+
 def job_data(job, predecessor_status=None):
     reconciliation = reconciliation_data(job.commit_receipt)
+    display_status = job.status
+    if daily_cost_unconfirmed(job):
+        display_status = 'abnormal'
+    elif job.status == 'pending' and job.predecessor_id and predecessor_status not in ('succeeded', 'failed'):
+        display_status = 'waiting_daily' if job.task_type == 'monthly' else 'waiting_previous'
     return {'requested_scope':job.snapshot.get('requested_scope'),'requested_periods':job.snapshot.get('requested_periods',[]),
         'expanded':job.snapshot.get('expanded',False),'expansion_reasons':job.snapshot.get('expansion_reasons',[]),
         'outside_known_source_window':job.snapshot.get('outside_known_source_window',[]),'not_due':job.snapshot.get('not_due',[]),
@@ -222,8 +232,7 @@ def job_data(job, predecessor_status=None):
         'months':job.snapshot.get('months') if job.kind=='batch' else None,
         'deferred_months':job.snapshot.get('deferred_months') if job.kind=='batch' else None,
         'scheduled_at':job.snapshot.get('scheduled_at'), 'task_type':job.task_type,
-        'display_status': ('waiting_daily' if job.task_type=='monthly' else 'waiting_previous')
-            if job.status=='pending' and job.predecessor_id and predecessor_status not in ('succeeded','failed') else job.status,
+        'display_status': display_status,
         'reconciliation':reconciliation,
         'blocked_months':job.snapshot.get('blocked_months',[]) if job.kind=='batch' else None,
         'id': str(job.id), 'account_id': str(job.account_id), 'config_id': str(job.config_id), 'month': job.month,
@@ -306,9 +315,14 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
                 raise TencentError('TENCENT_COST_QUEUE_FULL','本配置待处理任务已达上限，请等待任务完成',429)
             requested=target
             daily_fill = source_job_id is not None and source.task_type == 'daily_fill'
+            rerun_unconfirmed_day = source_job_id is not None and daily_cost_unconfirmed(source)
+            calendar_only = False
             if granularity=='day' and not daily_fill and db.scalar(select(TencentCostPeriod.id).where(TencentCostPeriod.account_id==account_id,
                 TencentCostPeriod.month==body.month,TencentCostPeriod.currency==config.currency,TencentCostPeriod.granularity=='month').with_for_update(read=True)) is not None:
-                granularity,target='month',body.month
+                if rerun_unconfirmed_day and config.frequency == 'collection':
+                    calendar_only = True
+                else:
+                    granularity,target='month',body.month
             snapshot=period_snapshot(account,config,epoch,body.month,granularity=granularity,period_key=target,actor_id=identity.open_id,
                 execution_identity='current-admin-allowlist',source_job_id=source_job_id,reason=reason,accepted_at=utcnow())
             from .cost_history import window
@@ -317,9 +331,9 @@ def accept_job(account_id,body,request,response,identity,runtime,*,source_job_id
             if config.frequency=='collection':
                 snapshot['task_type']='manual'
                 snapshot['scheduled_at']=utcnow().isoformat()+'Z'
-                if daily_fill:
+                if daily_fill or calendar_only:
                     snapshot['task_type'] = 'daily_fill'
-                    snapshot['publish_billing'] = source.snapshot.get('publish_billing', False)
+                    snapshot['publish_billing'] = daily_fill and source.snapshot.get('publish_billing', False)
                 if reconcile_retry:
                     snapshot['retries_reconciliation']=True
                     if source.task_type == 'reconcile':
@@ -393,8 +407,8 @@ def get_job(job_id: int, request: Request, identity=Depends(require_action('tenc
 @router.get('/accounts/{account_id}/cost-jobs', operation_id='tencent_cost_job_list')
 def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_size: int=Query(100,ge=1,le=100),
     collection: bool=False, task_type: Literal['daily','monthly','manual','reconcile','daily_fill'] | None=None,
-    status: Literal['pending','running','retry_wait','succeeded','failed','stopped','waiting_daily','waiting_previous','waiting'] | None=Query(
-        None, description='任务状态。waiting 匹配全部排队、前序等待和等待重试的任务。'),
+    status: Literal['pending','running','retry_wait','succeeded','failed','abnormal','stopped','waiting_daily','waiting_previous','waiting'] | None=Query(
+        None, description='任务状态。waiting 匹配全部排队、前序等待和等待重试的任务。abnormal 匹配单日费用待确认。'),
     identity=Depends(require_action('tencent.job.read')), runtime=Depends(get_runtime)):
     with runtime.sessions() as db:
         request.state.tencent_target=readable_account(db, account_id).uin
@@ -416,9 +430,12 @@ def list_jobs(account_id: int, request: Request, page: int=Query(1,ge=1), page_s
             stmt=stmt.where(TencentSyncJob.status=='pending', TencentSyncJob.predecessor_id.is_not(None),
                             or_(previous.status.is_(None),previous.status.not_in(('succeeded','failed'))),
                             TencentSyncJob.task_type==('monthly' if status=='waiting_daily' else 'manual'))
+        elif status == 'abnormal':
+            stmt = stmt.where(unconfirmed_daily_job())
         elif status:
             if status == 'failed':
-                stmt = stmt.where(or_(TencentSyncJob.status == 'failed', and_(
+                ordinary_failure = and_(TencentSyncJob.status == 'failed', ~func.coalesce(unconfirmed_daily_job(), False))
+                stmt = stmt.where(or_(ordinary_failure, and_(
                     TencentSyncJob.status == 'partial_failed', TencentSyncJob.finished_at.is_not(None))))
             else:
                 stmt = stmt.where(TencentSyncJob.status == status)
@@ -553,6 +570,7 @@ def create_reconciliation(account_id: int, body: CollectionMonthAction, request:
 
 @router.get('/accounts/{account_id}/cost-calendar/{month}', operation_id='tencent_cost_calendar',
     description='daily_average 为本月有记录日期的日均费用。average_level 按未舍入日均值划分。'
+                'pending_confirmation 标记单日费用待确认，此时 total 为空，页面以 0 元提示，仍可补采。'
                 'reconciliation_difference 为本月单日费用合计减已核对整月金额。金额以八位小数的元字符串表示。')
 def get_calendar(account_id: int, request: Request,
     month: str, identity=Depends(require_action('tencent.cost.read')), runtime=Depends(get_runtime)):

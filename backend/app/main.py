@@ -92,6 +92,8 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     operation = getattr(request.scope.get('route'), 'operation_id', None)
     if operation == 'wechat_app_create':
         return error("VALIDATION_ERROR", "请检查小程序登记信息和凭据", 422)
+    if operation == 'wechat_settings_update':
+        return error("VALIDATION_ERROR", "请检查小程序设置和凭据格式", 422)
     if operation in {
         'tencent_account_create', 'tencent_account_update', 'tencent_account_validate',
     }:

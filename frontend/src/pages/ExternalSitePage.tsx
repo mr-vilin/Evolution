@@ -42,9 +42,9 @@ export default function ExternalSitePage() {
     </div>
   </section>;
 
-  return <section className={`external-site-page external-site-ai external-site-${site.brand}`} aria-label={site.name}>
-    <div className="external-site-ai-brand">
-      <img src={`/branding/external/${logos[site.brand]}`} alt="" />
+  return <section className={`external-site-page external-site-landing external-site-${site.brand}`} aria-label={site.name}>
+    <div className="external-site-landing-brand">
+      {site.brand !== 'default' && <img src={`/branding/external/${logos[site.brand]}`} alt="" />}
       <h1>{site.name}</h1>
     </div>
     {openInBrowser}
