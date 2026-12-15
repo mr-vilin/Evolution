@@ -2,12 +2,20 @@
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from app.persistence.models import TencentCostPeriod, TencentSyncAttempt, TencentSyncJob
 from .cost_history import window
 from .cost_scheduler import shanghai, shifted
 from .errors import TencentError
+
+
+def unconfirmed_daily_job():
+    return and_(
+        TencentSyncJob.kind == 'period', TencentSyncJob.status == 'failed',
+        TencentSyncJob.error_code == 'TENCENT_COST_ZERO_UNCONFIRMED',
+        TencentSyncJob.snapshot['granularity'].as_string() == 'day',
+    )
 
 
 def calendar_month(month, now):
@@ -90,6 +98,12 @@ def read_calendar(db, account_id, month, now, currency='CNY'):
     publish_billing = month == current.strftime('%Y-%m') and month_bill is None
     days, missing = [], []
     first_date = start.isoformat()
+    period_key = TencentSyncJob.snapshot['period_key'].as_string()
+    unconfirmed_days = set(db.scalars(select(period_key).where(
+        unconfirmed_daily_job(), TencentSyncJob.account_id == account_id, TencentSyncJob.month == month,
+        TencentSyncJob.snapshot['currency'].as_string() == currency,
+        period_key.between(first_date, last_date),
+    ).distinct()))
     month_amounts = [amount for day, (amount, _) in totals.items() if first_date <= day <= last_date]
     recorded_days = len(month_amounts)
     with localcontext() as ctx:
@@ -112,7 +126,9 @@ def read_calendar(db, account_id, month, now, currency='CNY'):
                     trend = 'up' if amount > previous else 'down'
             elif day < current:
                 missing.append(day_key)
+            pending_confirmation = amount is None and day < current and day_key in unconfirmed_days
             days.append({'date': day_key, 'total': None if amount is None else format(amount, '.8f'),
+                         **({'pending_confirmation': True} if pending_confirmation else {}),
                          'source': source, 'trend': trend, 'average_level': average_level, 'future': day >= current})
         difference = (subtotal - month_bill.total if month_bill and complete_basis(month_bill.coverage)
                       and month_bill.coverage.get('reconciled') else None)

@@ -54,6 +54,40 @@ it('adds the first program in the same page and preserves the read-only order op
   expect(screen.queryByText('发货任务执行记录')).not.toBeInTheDocument();
 });
 
+it('shows both settings sections and saves changed fields without resending masked credentials', async () => {
+  let saved = second;
+  const settingsPath = `${base}/${second.appid}/settings`;
+  const fetch = vi.fn((path: string, options?: RequestInit) => {
+    if (path === base) return json([saved]);
+    if (path === settingsPath) {
+      if (options?.method === 'PATCH') {
+        expect(JSON.parse(String(options.body))).toEqual({ name: '新名称', orders: null });
+        saved = { ...saved, name: '新名称' };
+        return json(saved);
+      }
+      return json({ ...saved, credential: { mode: 'url', masked_url: 'https://example.com/****oken' } });
+    }
+    return json({ connected: true, quick: { value: '5' }, real_time: { value: '0' } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const user = userEvent.setup();
+  render(<WechatMiniProgramsPage />);
+  await user.click(await screen.findByRole('button', { name: '设置' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '设置' }));
+  const name = await dialog.findByRole('textbox', { name: '小程序名称' });
+  expect(name).toHaveValue(second.name);
+  expect(dialog.getByRole('heading', { name: '基础设置' })).toBeInTheDocument();
+  expect(dialog.getByRole('heading', { name: '订单设置' })).toBeInTheDocument();
+  expect(dialog.getByRole('radio', { name: 'URL 地址' })).toBeChecked();
+  expect(dialog.getByLabelText('取令牌地址')).toHaveAttribute('placeholder', 'https://example.com/****oken');
+  expect(dialog.queryByLabelText('Bearer Token（选填）')).not.toBeInTheDocument();
+  await user.clear(name);
+  await user.type(name, '新名称');
+  await user.click(dialog.getByRole('checkbox', { name: '订单发货' }));
+  await user.click(dialog.getByRole('button', { name: /^保\s*存$/ }));
+  expect(await screen.findByText('新名称')).toBeInTheDocument();
+});
+
 it('shows each program independently and opens its shipping records from the order count', async () => {
   const scheduled = { ...second, orders: { shipping: { time: '22:00', item_description: '配送物料' } } };
   const fetch = vi.fn((path: string) => {

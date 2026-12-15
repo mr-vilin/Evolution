@@ -1,4 +1,4 @@
-"""管理员登记、订单设置和小程序看板。"""
+"""管理员登记、小程序设置和用量看板。"""
 from datetime import datetime, time as time_type, timezone
 import logging
 from time import monotonic
@@ -15,7 +15,7 @@ from app.config import get_settings
 from app.dependencies import get_admin_identity, get_runtime, require_admin_write
 from app.persistence.models import ChangeLog, WechatApiCall, WechatMiniProgram, WechatShippingRun
 
-from .client import WechatClient, WechatError, client_for, encrypt_credentials, token_url, utcnow
+from .client import WechatClient, WechatError, client_for, decrypt_credentials, encrypt_credentials, token_url, utcnow
 
 log = logging.getLogger("uvicorn.error.evolution.wechat")
 PREFIX = "/admin/api/wechat/miniprograms"
@@ -35,14 +35,16 @@ class StrictInput(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
-class UrlCredential(StrictInput):
+class UpdateUrlCredential(StrictInput):
     mode: Literal["url"]
-    url: SecretStr
-    bearer_token: SecretStr | None = None
+    url: SecretStr | None = Field(default=None, description="完整 HTTPS 地址，省略时沿用已配置的地址")
+    bearer_token: SecretStr | None = Field(default=None, description="省略时保留，传 null 时移除")
 
     @field_validator("url")
     @classmethod
     def validate_url(cls, value):
+        if value is None:
+            raise ValueError("请输入完整的 HTTPS 地址")
         raw = value.get_secret_value()
         if len(raw) > 2048:
             raise ValueError("地址过长")
@@ -60,6 +62,10 @@ class UrlCredential(StrictInput):
             if not 1 <= len(raw) <= 2048 or not all(33 <= ord(char) <= 126 for char in raw):
                 raise ValueError("Bearer Token 格式无效")
         return value
+
+
+class UrlCredential(UpdateUrlCredential):
+    url: SecretStr
 
 
 class SecretCredential(StrictInput):
@@ -95,10 +101,26 @@ class UpdateOrders(StrictInput):
     orders: OrderConfig | None
 
 
+class UpdateSettings(StrictInput):
+    name: Name | None = None
+    credential: Annotated[UpdateUrlCredential | SecretCredential, Field(discriminator="mode")] | None = None
+    orders: OrderConfig | None = Field(default=None, description="省略时保留，传 null 时关闭订单发货")
+
+
 class MiniProgram(BaseModel):
     appid: str
     name: str
     orders: OrderConfig | None
+
+
+class CredentialPreview(BaseModel):
+    mode: Literal["url", "secret"]
+    masked_url: str | None = None
+    masked_bearer_token: str | None = None
+
+
+class MiniProgramSettings(MiniProgram):
+    credential: CredentialPreview
 
 
 class Metric(BaseModel, Generic[T]):
@@ -149,6 +171,41 @@ def _view(app):
             shipping = ShippingConfig(time=app.shipping_time.strftime("%H:%M"), item_description=app.item_description)
         orders = OrderConfig(shipping=shipping)
     return MiniProgram(appid=app.appid, name=app.name, orders=orders)
+
+
+def _read_credentials(settings, app):
+    try:
+        return decrypt_credentials(settings, app)
+    except WechatError as exc:
+        raise _api_error(503, exc.code, exc.message) from None
+
+
+def _validated_ciphertext(settings, appid, mode, credentials, request_id):
+    try:
+        encrypted = encrypt_credentials(settings, appid, credentials)
+        WechatClient(appid, mode, credentials, request_id).access_token()
+        return encrypted
+    except WechatError as exc:
+        raise _api_error(503 if exc.code == "WECHAT_CREDENTIAL_KEY_INVALID" else 502,
+                         exc.code, _upstream_message(exc)) from None
+
+
+def _updated_credentials(update, current):
+    if isinstance(update, SecretCredential):
+        return {"app_secret": update.app_secret.get_secret_value()}
+    raw_url = update.url.get_secret_value() if update.url else current.get("url")
+    if not raw_url:
+        raise _api_error(422, "WECHAT_TOKEN_URL_REQUIRED", "请填写完整的取令牌地址")
+    credentials = {"url": raw_url}
+    if update.bearer_token is not None:
+        credentials["bearer_token"] = update.bearer_token.get_secret_value()
+    elif "bearer_token" not in update.model_fields_set and current.get("bearer_token"):
+        previous, updated = token_url(current["url"]), token_url(raw_url)
+        if previous.netloc != updated.netloc:
+            raise _api_error(422, "WECHAT_BEARER_CONFIRMATION_REQUIRED",
+                             "取令牌地址的域名或端口已更改，请重新填写或移除 Bearer Token")
+        credentials["bearer_token"] = current["bearer_token"]
+    return credentials
 
 
 def _apply_orders(app, orders):
@@ -235,12 +292,7 @@ def register(body: Register, request: Request, identity=Depends(_writer), runtim
             credentials["bearer_token"] = body.credential.bearer_token.get_secret_value()
     else:
         credentials = {"app_secret": body.credential.app_secret.get_secret_value()}
-    try:
-        encrypted = encrypt_credentials(settings, body.appid, credentials)
-        WechatClient(body.appid, mode, credentials, request.state.wechat_request_id).access_token()
-    except WechatError as exc:
-        raise _api_error(503 if exc.code == "WECHAT_CREDENTIAL_KEY_INVALID" else 502,
-                         exc.code, _upstream_message(exc)) from None
+    encrypted = _validated_ciphertext(settings, body.appid, mode, credentials, request.state.wechat_request_id)
 
     app = WechatMiniProgram(appid=body.appid, name=body.name, token_mode=mode, credential_ciphertext=encrypted)
     _apply_orders(app, body.orders)
@@ -255,6 +307,57 @@ def register(body: Register, request: Request, identity=Depends(_writer), runtim
             if db.get(WechatMiniProgram, body.appid):
                 raise _api_error(409, "WECHAT_APP_EXISTS", "该 AppID 已登记") from None
         raise
+    return Envelope(data=result)
+
+
+@router.get("/{appid}/settings", response_model=Envelope[MiniProgramSettings], operation_id="wechat_settings_read")
+def read_settings(appid: AppID, identity=Depends(_reader), runtime=Depends(get_runtime),
+                  settings=Depends(get_settings)):
+    with runtime.sessions() as db:
+        app = _app(db, appid)
+        preview = CredentialPreview(mode=app.token_mode)
+        if app.token_mode == "url":
+            credentials = _read_credentials(settings, app)
+            url = token_url(credentials["url"])
+            path = url.path.lstrip("/")
+            suffix = path[-4:] if len(path) > 4 else ""
+            preview.masked_url = f"https://{url.netloc.decode('ascii')}/****{suffix}"
+            if bearer := credentials.get("bearer_token"):
+                preview.masked_bearer_token = f"{bearer[:4]}****{bearer[-4:]}" if len(bearer) > 8 else "****"
+        return Envelope(data=MiniProgramSettings(**_view(app).model_dump(), credential=preview))
+
+
+@router.patch("/{appid}/settings", response_model=Envelope[MiniProgram], operation_id="wechat_settings_update")
+def update_settings(appid: AppID, body: UpdateSettings, request: Request, identity=Depends(_writer),
+                    runtime=Depends(get_runtime), settings=Depends(get_settings)):
+    encrypted = None
+    if body.credential is not None:
+        with runtime.sessions() as db:
+            snapshot = _app(db, appid)
+            current = _read_credentials(settings, snapshot)
+        credential = body.credential
+        credentials = _updated_credentials(credential, current)
+        if (credential.mode, credentials) != (snapshot.token_mode, current):
+            encrypted = _validated_ciphertext(settings, appid, credential.mode, credentials,
+                                              request.state.wechat_request_id)
+
+    with runtime.sessions.begin() as db:
+        app = _app(db, appid, lock=True)
+        before = _view(app)
+        previous_mode = app.token_mode
+        if body.credential is not None and app.credential_ciphertext != snapshot.credential_ciphertext:
+            raise _api_error(409, "WECHAT_SETTINGS_CHANGED", "凭据已被更新，请重新打开设置后再试")
+        if encrypted is not None:
+            app.token_mode = body.credential.mode
+            app.credential_ciphertext = encrypted
+        if body.name is not None:
+            app.name = body.name
+        if "orders" in body.model_fields_set and before.orders != body.orders:
+            _apply_orders(app, body.orders)
+        result = _view(app)
+        if result != before or encrypted is not None:
+            _change(db, app, identity, {**before.model_dump(), "token_mode": previous_mode},
+                    {**result.model_dump(), "token_mode": app.token_mode, "credential_updated": encrypted is not None})
     return Envelope(data=result)
 
 

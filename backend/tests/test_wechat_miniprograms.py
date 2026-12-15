@@ -8,10 +8,12 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from sqlalchemy import select
 
 from app.config import Settings, get_settings
 from app.dependencies import get_admin_identity, get_runtime
 from app.main import app
+from app.persistence.models import ChangeLog
 from app.wechat import client as upstream
 from app.wechat.worker import BEIJING, ShippingWorker
 
@@ -136,6 +138,69 @@ def test_both_registration_modes_read_remaining_usage_without_exposing_credentia
     wx.reject_token = True
     bad = api.get(f"{BASE}/{APPID}/overview").json()["data"]
     assert not bad["connected"] and bad["quick"]["value"] is None and bad["pending"] is None
+
+
+def test_settings_mask_credentials_and_validate_replacements_before_saving(scenario, monkeypatch):
+    api, _, sessions, _ = scenario
+    path = f"{BASE}/{APPID}/settings"
+    calls = []
+
+    def access_token(client):
+        calls.append((client.mode, client.credentials))
+        if client.credentials.get("app_secret") == "rejected-secret":
+            raise upstream.WechatError("WECHAT_TOKEN_UNAVAILABLE", "无法获取令牌")
+        return "fixture-token"
+
+    monkeypatch.setattr(upstream.WechatClient, "access_token", access_token)
+    original_url = "https://example.com/private-provider?key=query-secret"
+    original_bearer = "1111hidden2222"
+    initial = api.post(BASE, headers=WRITE, json={
+        "appid": APPID, "name": "测试门店", "orders": {"shipping": None},
+        "credential": {"mode": "url", "url": original_url, "bearer_token": original_bearer},
+    })
+    assert initial.status_code == 201
+    preview = api.get(path)
+    assert preview.headers["Cache-Control"] == "no-store"
+    assert preview.json()["data"]["credential"] == {
+        "mode": "url", "masked_url": "https://example.com/****ider", "masked_bearer_token": "1111****2222",
+    }
+    assert "query-secret" not in preview.text
+    assert api.patch(path, json={"name": "无权限"}).status_code == 403
+    assert api.patch(path, headers=WRITE, json={"name": "已改名"}).json()["data"] == {
+        "appid": APPID, "name": "已改名", "orders": {"shipping": None},
+    }
+    assert len(calls) == 1
+
+    updated_url = "https://example.com/different-path"
+    assert api.patch(path, headers=WRITE, json={"credential": {"mode": "url", "url": updated_url}}).status_code == 200
+    assert calls[-1] == ("url", {"url": updated_url, "bearer_token": original_bearer})
+    new_origin = "https://other.example.com/different-path"
+    blocked = api.patch(path, headers=WRITE, json={"credential": {"mode": "url", "url": new_origin}})
+    assert blocked.status_code == 422
+    assert len(calls) == 2
+    assert api.patch(path, headers=WRITE, json={"credential": {
+        "mode": "url", "url": new_origin, "bearer_token": None,
+    }}).status_code == 200
+    assert calls[-1] == ("url", {"url": new_origin})
+    assert api.get(path).json()["data"]["credential"]["masked_bearer_token"] is None
+
+    failed = api.patch(path, headers=WRITE, json={
+        "name": "不会保存", "orders": None,
+        "credential": {"mode": "secret", "app_secret": "rejected-secret"},
+    })
+    assert failed.status_code == 502 and "rejected-secret" not in failed.text
+    assert api.get(path).json()["data"]["name"] == "已改名"
+    assert api.patch(path, headers=WRITE, json={
+        "orders": None, "credential": {"mode": "secret", "app_secret": "replacement-secret"},
+    }).status_code == 200
+    settings = api.get(path).json()["data"]
+    assert settings["orders"] is None
+    assert settings["credential"] == {"mode": "secret", "masked_url": None, "masked_bearer_token": None}
+    with sessions() as db:
+        changes = list(db.scalars(select(ChangeLog).where(ChangeLog.object_type == "wechat_miniprogram")))
+        audit = json.dumps([(entry.before_data, entry.after_data) for entry in changes])
+    assert len(changes) == 5
+    assert not any(secret in audit for secret in (original_bearer, original_url, new_origin, "replacement-secret"))
 
 
 def test_daily_shipping_rechecks_orders_and_records_confirmed_and_uncertain_results(scenario):

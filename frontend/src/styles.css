@@ -283,6 +283,12 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .wechat-mini-program-identity { min-width: 0; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
 .wechat-mini-program-identity .ant-tag { margin-inline-end: 0; }
 .wechat-mini-program-appid { gap: 4px; }
+.wechat-mini-program-appid .wechat-mini-program-copy:not(:hover):not(:active) { background-color: #F0F0F0; }
+.wechat-settings-heading { margin: 0 0 12px; font-size: 16px; line-height: 24px; font-weight: 600; }
+.wechat-settings-orders-heading { padding-top: 16px; border-top: 1px solid var(--app-line); }
+.wechat-settings-inline-action { padding-inline: 0; margin-bottom: 12px; }
+.wechat-settings-masked-input::placeholder,
+.wechat-settings-masked-input input::placeholder { color: var(--app-muted); opacity: 1; }
 .wechat-mini-program-divider { border-top: 1px solid var(--app-line); margin: 16px 0 20px; }
 .wechat-mini-program-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .wechat-mini-program-metric {

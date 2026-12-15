@@ -1,18 +1,11 @@
 import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from 'antd';
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { TencentCostJobDetail, type CostJob } from './TencentCostJobDetail';
 
-afterEach(() => vi.unstubAllGlobals());
-it('详情显示关键字段及倒序执行历史，人工重跑关联原任务', async () => {
-  const requests: Array<{ path: string; body: unknown }> = [];
-  vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
-    requests.push({ path, body: JSON.parse(String(options.body)) });
-    return new Response(JSON.stringify({ data: { id: '8', source_job_id: '7', status: 'pending' }, meta: {} }), { status: 202 });
-  }));
-  const next = vi.fn();
-  render(<App><TencentCostJobDetail canRerun onRerun={next} job={{ id: '7', month: '2026-10', status: 'succeeded', source_job_id: '4', executor_name: '管理员', attempts: [
+it('详情显示关键字段及倒序执行历史', async () => {
+  render(<App><TencentCostJobDetail onOpenJob={vi.fn()} onRetry={vi.fn()} job={{ id: '7', month: '2026-10', status: 'succeeded', source_job_id: '4', executor_name: '管理员', attempts: [
     { id: 'a', attempt_no: 1, status: 'unknown', return_state: 'UNKNOWN', error_code: 'TENCENT_COST_EXECUTOR_LOST', finished_at: null,
       execution_input: { month: '2026-10', policy: { max_attempts: 3 }, upstream_params: { PeriodType: 'month' } }, execution_output: null },
     { id: 'b', attempt_no: 2, status: 'succeeded', return_state: 'VALUE', execution_input: { month: '2026-10', config_revision: 2 },
@@ -33,15 +26,10 @@ it('详情显示关键字段及倒序执行历史，人工重跑关联原任务'
   expect(screen.getByText('主账号')).toBeVisible();
   expect(screen.queryByText('第 1 次')).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '人工重跑' }));
-  await waitFor(() => expect(next).toHaveBeenCalledWith('8'));
-  expect(requests[0].path).toBe('/admin/api/tencent/cost-jobs/7/rerun');
-  expect(requests[0].body).toMatchObject({ reason: 'after_fix' });
-  expect(requests[0].body).not.toHaveProperty('actor_id');
 });
 
 it('范围批次单片成功仍披露延期及未知历史，不宣称全范围完成', () => {
-  render(<App><TencentCostJobDetail canRerun={false} onRerun={vi.fn()} job={{
+  render(<App><TencentCostJobDetail onOpenJob={vi.fn()} onRetry={vi.fn()} job={{
     id:'90',kind:'batch',month:null,status:'succeeded',scope_status:'pending',earlier_history_unknown:true,
     requested_scope:{scope:'range',start_date:'2026-02-14',end_date:'2026-03-05'},
     periods:[{period_key:'2026-02',month:'2026-02',granularity:'month'}],
@@ -51,6 +39,20 @@ it('范围批次单片成功仍披露延期及未知历史，不宣称全范围�
   expect(screen.getByText('2026-02-14 至 2026-03-05（含结束日）')).toBeVisible();
   expect(screen.getByText('2026-02（完整月）')).toBeVisible();
   expect(screen.getByText('账号费用发生起点仍未知，更早历史待评估')).toBeVisible();
+});
+
+it('待确认单日任务显示执行异常和 0 元，可直接重试', () => {
+  const retry = vi.fn();
+  render(<App><TencentCostJobDetail onOpenJob={vi.fn()} onRetry={retry} job={{
+    id:'649', month:'2026-12', period_key:'2026-12-13', granularity:'day', task_type:'manual',
+    status:'failed', display_status:'abnormal', error_code:'TENCENT_COST_ZERO_UNCONFIRMED',
+  }} /></App>);
+  expect(screen.getByText('执行异常')).toBeVisible();
+  expect(screen.getByText('0元')).toBeVisible();
+  expect(screen.getByText('单日费用待确认')).toBeVisible();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:'重试'}));
+  expect(retry).toHaveBeenCalledOnce();
 });
 
 it('补采历史每个日期一行，显示最新执行结果并限制每页五行', () => {
@@ -63,7 +65,7 @@ it('补采历史每个日期一行，显示最新执行结果并限制每页五�
     latest_attempt:i === 0 ? {id:'8', attempt_no:2, status:'succeeded', started_at, finished_at,
       execution_output:{row_count:1, total:'12.00000000'}} : null,
   }));
-  render(<App><TencentCostJobDetail canRerun onRerun={vi.fn()} job={{
+  render(<App><TencentCostJobDetail onOpenJob={vi.fn()} onRetry={vi.fn()} job={{
     id:'batch', kind:'batch', task_type:'daily_fill', month:'2026-11', status:'running', children,
     attempt_count:2, first_started_at:'2026-11-30T00:00:00Z', batch_started_at:'2026-11-30T12:00:00Z',
     missing_daily_dates:['2026-11-06'], outside_known_source_window:['2026-11-06'],
@@ -89,7 +91,7 @@ it('补采历史每个日期一行，显示最新执行结果并限制每页五�
 });
 
 it('单日费用补采部分失败后列出仍缺的日期', () => {
-  render(<App><TencentCostJobDetail canRerun onRerun={vi.fn()} job={{
+  render(<App><TencentCostJobDetail onOpenJob={vi.fn()} onRetry={vi.fn()} job={{
     id:'batch', kind:'batch', task_type:'daily_fill', month:'2026-12', status:'partial_failed',
     finished_at:'2026-12-04T04:00:00Z', missing_daily_dates:['2026-12-01', '2026-12-03'],
   }} /></App>);
