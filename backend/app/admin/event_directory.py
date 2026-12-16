@@ -1,7 +1,28 @@
 """查询事件详情引用的本地目录资料。"""
 from sqlalchemy import or_, select
 
-from app.persistence.models import Department, Employee
+from app.persistence.models import Department, Employee, FeishuConnection
+
+
+def event_custom_labels(db, body, labels):
+    """按事件两侧的完整快照补充名称，不覆盖管理员显式配置的字段标签。"""
+    identifiers = set()
+    for side in ('old_object', 'object'):
+        obj = body.get(side)
+        attrs = obj.get('custom_attrs') if isinstance(obj, dict) else None
+        if isinstance(attrs, list):
+            identifiers.update(item['id'] for item in attrs
+                               if isinstance(item, dict) and isinstance(item.get('id'), str))
+    if not identifiers:
+        return labels
+    connection = db.get(FeishuConnection, 1)
+    mappings = connection.custom_attrs or {} if connection else {}
+    result = dict(labels)
+    for key, default in (('store_attribute', '门店属性'), ('permission_role', '权限角色')):
+        identifier = mappings.get(key)
+        if isinstance(identifier, str) and identifier in identifiers:
+            result.setdefault(f'custom_attrs.{identifier}', labels.get(f'{key}_name', default))
+    return result
 
 
 def _department_memberships(obj):

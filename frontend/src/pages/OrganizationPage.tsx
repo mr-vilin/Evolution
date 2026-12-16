@@ -15,8 +15,8 @@ import { EmployeeDepartments } from '../components/EmployeeDepartments';
 import { EmployeeDetailDrawer } from '../components/EmployeeDetailDrawer';
 import { DepartmentDetailDrawer } from '../components/DepartmentDetailDrawer';
 import { CopyUserId, EmployeeAccountStatus, EmployeeIdentity } from '../components/EmployeeIdentity';
-import { contactLabel } from '../components/employeePresentation';
-import { EmployeeMobile, EmployeeValue } from '../components/EmployeeValue';
+import { contactLabel, employmentInfo } from '../components/employeePresentation';
+import { EmployeeJobTitle, EmployeeMobile, EmployeeValue } from '../components/EmployeeValue';
 import { useOrganizationTableLayout } from './useOrganizationTableLayout';
 
 const ROOT: Department = { id: '0', parent_id: null, name: '本组织', path: ['本组织'], status: 'active', is_root: true, is_store: false, store_code: null, notes: null, has_children: true };
@@ -259,12 +259,15 @@ export function OrganizationPage() {
                 <EmployeeIdentity name={row.name} avatar={row.avatar_url} onClick={() => setEmployeeId(row.id)} /><CopyUserId employee={row} /></div> },
               { key: 'account-status', title: '账号状态', width: 160, render: (_, row) => <EmployeeAccountStatus employee={row} /> },
               { key: 'mobile', title: '手机号码', width: 180, render: (_, row) => <EmployeeMobile value={contactLabel(row, 'mobile')} /> },
-              { key: 'leader', title: '直属上级', width: 180, render: (_, row) => <EmployeeIdentity name={row.leader_name ?? row.leader_user_id} avatar={row.leader_avatar_url} /> },
+              { key: 'leader', title: '直属上级', width: 180, render: (_, row) => {
+                const info = employmentInfo(row);
+                return <EmployeeIdentity name={info?.leader_name ?? info?.leader_user_id} avatar={row.account_status?.is_resigned ? undefined : row.leader_avatar_url} />;
+              } },
               { key: 'departments', title: '部门', width: 216, render: (_, row) => <EmployeeDepartments employee={row} /> },
-              { key: 'employee-type', title: '成员类型', width: 140, render: (_, row) => <EmployeeValue value={row.employee_type_name || row.employee_type_id} /> },
-              { key: 'job-title', title: '职务', width: 140, render: (_, row) => <EmployeeValue value={row.job_title} /> },
-              { key: 'store-attribute', title: '门店属性', width: 160, render: (_, row) => <EmployeeValue value={row.store_attribute_name || row.store_attribute_id} /> },
-              { key: 'permission-role', title: '权限角色', width: 160, render: (_, row) => <EmployeeValue value={row.permission_role_name || row.permission_role_id} /> },
+              { key: 'employee-type', title: '成员类型', width: 140, render: (_, row) => <EmployeeValue value={employmentInfo(row)?.employee_type_name || employmentInfo(row)?.employee_type_id} /> },
+              { key: 'job-title', title: '职务', width: 140, render: (_, row) => <EmployeeJobTitle employee={row} /> },
+              { key: 'store-attribute', title: '门店属性', width: 160, render: (_, row) => <EmployeeValue value={employmentInfo(row)?.store_attribute_name || employmentInfo(row)?.store_attribute_id} /> },
+              { key: 'permission-role', title: '权限角色', width: 160, render: (_, row) => <EmployeeValue value={employmentInfo(row)?.permission_role_name || employmentInfo(row)?.permission_role_id} /> },
               { key: 'actions', title: '操作', width: actionWidth, render: (_, row) =>
                 <TableActionButton tooltip="查看详情" size="small" aria-label={'查看' + row.name + '的详情'}
                   icon={<EyeOutlined />} onClick={() => setEmployeeId(row.id)} /> },

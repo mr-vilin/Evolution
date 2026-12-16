@@ -207,11 +207,20 @@ def test_feishu_event_query_and_associated_changes(sqlite_sessions):
         assert client.get(path, params={'page': 1, 'sort': 'asc'}).json()['data'][0]['event_id'] == 'e-older'
         for params in (
             {'keyword': 'u1'}, {'keyword': 'e-old'}, {'event_type': 'contact.user.updated_v3'},
+            {'keyword': ' 员工 '}, {'keyword': '事件', 'status': 'succeeded'},
             {'status': 'succeeded'}, {'received_before': '2026-11-28T01:00:00Z'},
         ):
             result = client.get(path, params={'page': 1, **params}).json()
             assert result['meta']['total_count'] == 1
             assert result['data'][0]['event_id'] == 'e-older'
+        for page, expected in [(1, 'e-tie'), (2, 'e-older')]:
+            result = client.get(path, params={'page': page, 'limit': 1, 'keyword': '事件'}).json()
+            assert result['meta']['total_count'] == 2
+            assert [row['event_id'] for row in result['data']] == [expected]
+        department = client.get(path, params={'keyword': '部门'}).json()
+        assert [row['event_id'] for row in department['data']] == ['e-tie']
+        for keyword in ('%', '_'):
+            assert client.get(path, params={'page': 1, 'keyword': keyword}).json()['meta']['total_count'] == 0
         assert client.get(path, params={'page': 1, 'received_after': '2026-11-28T01:00:00'}).status_code == 422
         assert client.get(path, params={'page': 1, 'received_after': '2026-11-29T00:00:00Z',
                                        'received_before': '2026-11-28T00:00:00Z'}).status_code == 422

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete, select, func
 from app.persistence.models import DatasetState, Department, Employee, EmployeeDepartment, SyncJob, SyncJobDetail, SyncStaging, ChangeLog, EventInbox, SystemSetting, WorkerLease, PendingFact, LoginIdentity, AdminSession
 from app.persistence.deletion import delete_checked
+from app.directory.departures import capture_departures
 from app.stores.service import StoreAdminService
 from app.capabilities.receipts import ReceiptRepository
 from app.sync.event_publication import event_update, milliseconds, preserve_detail_fields, remember_event
@@ -92,6 +93,8 @@ class Publisher:
                     for identifier, value in records.items():
                         db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data=value))
             changes = 0
+            # 同批部门更名、停用或成员资料覆盖前，保存本次任职的最后状态。
+            capture_departures(db, candidate.employees, direct, job_id, now)
             if direct and direct.fields:
                 if direct.deactivate and direct.model is Employee:
                     value = {**direct.fields, 'feishu_user_id': event.object_id,
@@ -208,6 +211,7 @@ class Publisher:
                     if job.success_count + job.failure_count != job.total_count:
                         raise RuntimeError('SYNC_OBJECT_COUNT_MISMATCH')
                     job.status, job.phase, job.lease_expires_at, job.finished_at = 'succeeded', 'published', None, now
+                    job.error_code = job.error_detail = None
                     delete_checked(db, SyncStaging, SyncStaging.job_id == job_id)
                     # 分批已提交的变更也计入最终回执。
                     changed_count = db.scalar(select(func.count()).select_from(ChangeLog).where(
@@ -367,7 +371,7 @@ class Publisher:
         before = {key: getattr(row, key) for key in value} if row else None
         if before == value:
             row.last_sync_at = now
-            self._record_detail(db, job_id, kind, value['id'], value.get('name'), 'succeeded', now)
+            self._record_detail(db, job_id, kind, value['id'], row.name, 'succeeded', now)
             return 0
         if row is None:
             row = model(**value); db.add(row)
@@ -376,7 +380,7 @@ class Publisher:
         row.last_sync_at = now
         change = self._log(db, kind, value['id'], before, value, job_id, now)
         db.flush()
-        self._record_detail(db, job_id, kind, value['id'], value.get('name'), 'succeeded', now, change_log_id=change.id)
+        self._record_detail(db, job_id, kind, value['id'], row.name, 'succeeded', now, change_log_id=change.id)
         return 1
 
     @staticmethod

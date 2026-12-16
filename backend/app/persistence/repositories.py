@@ -226,6 +226,8 @@ class SqlSyncJobRepository:
             if job is None:
                 return None
             job.status = "running"
+            # 自动重试沿用同一任务，前一次失败已保留在变更日志中。
+            job.error_code = job.error_detail = None
             job.execution_count = (job.execution_count or 0) + 1
             job.started_at = now
             job.lease_generation += 1

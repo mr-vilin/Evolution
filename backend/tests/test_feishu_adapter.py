@@ -1,5 +1,46 @@
+import json
+import logging
+
 import httpx
 import pytest
+
+
+@pytest.mark.parametrize('failure, expected, exception_type, status', [
+    ('timeout', 'FEISHU_UNAVAILABLE', 'ReadTimeout', None),
+    ('server', 'FEISHU_UNAVAILABLE', 'HTTPStatusError', 503),
+    ('malformed', 'FEISHU_UNAVAILABLE', 'JSONDecodeError', 200),
+    ('missing', 'FEISHU_DETAIL_MISSING', 'InvalidResponse', 200),
+    ('platform', 'FEISHU_API_ERROR', 'FeishuAPIError', 200),
+])
+def test_sync_request_failure_is_correlated_and_redacted(caplog, failure, expected, exception_type, status):
+    from app.feishu.client import FeishuClient
+    from app.feishu.sync_diagnostics import sync_diagnostics, current_sync
+
+    def respond(request):
+        if request.url.path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'private-token', 'expire': 7200},
+                                  headers={'X-Request-Id': 'previous-request'})
+        if failure == 'timeout':
+            raise httpx.ReadTimeout('private-url')
+        headers = {'X-Request-Id': 'private-data with spaces', 'X-Tt-Logid': 'log-safe'}
+        if failure in ('malformed', 'server'):
+            return httpx.Response(status, text='private-body', headers=headers)
+        return httpx.Response(status, json={'code': 123 if failure == 'platform' else 0, 'msg': 'private-msg'},
+                              headers=headers)
+
+    caplog.set_level(logging.DEBUG)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        api = FeishuClient('app', 'private-secret', http)
+        with pytest.raises(RuntimeError, match=f'^{expected}$'), sync_diagnostics('sync-job', 2):
+            api.detail('user', 'private-id')
+    assert current_sync.get() is None
+    [line] = [line for line in caplog.messages if line.startswith('feishu.request_failed ')]
+    event = json.loads(line.split(' ', 1)[1])
+    assert (event['job_id'], event['attempt'], event['operation']) == ('sync-job', 2, 'user')
+    assert (event['error_code'], event['exception_type'], event['http_status']) == (expected, exception_type, status)
+    assert event['request_id'] is None and event['log_id'] == ('log-safe' if status else None)
+    assert event['endpoint'] == 'contact/v3/users/{user_id}'
+    assert 'private-' not in caplog.text and 'open.feishu.cn' not in caplog.text
 
 
 def test_oidc_uses_app_token_then_nested_user_token():

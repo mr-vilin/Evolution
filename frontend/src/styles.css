@@ -159,6 +159,7 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .org-people-feedback { padding-block-end: 8px; }
 .org-memberships { display: flex; align-items: center; gap: 4px; max-width: 100%; border: 0; padding: 0; background: transparent; text-align: start; color: inherit; font: inherit; cursor: pointer; }
 .org-memberships:focus-visible { outline: 2px solid var(--org-primary); outline-offset: 2px; }
+.ant-tag.employee-former { flex: none; margin-inline-end: 4px; color: var(--ant-color-text-secondary, #666); }
 .org-memberships .ant-tag { margin-inline-end: 0; }
 .org-membership-tag { min-width: 0; max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .org-membership-more { flex: none; white-space: nowrap; }

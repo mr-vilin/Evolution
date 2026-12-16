@@ -1,11 +1,15 @@
 import { parsePhoneNumberFromString } from 'libphonenumber-js/min';
-import type { Department, Employee } from '../domain';
+import type { DepartmentLabel, Employee } from '../domain';
 
-export function departmentName(department: Department) {
+export function employmentInfo(employee: Employee) {
+  return employee.account_status?.is_resigned ? employee.departure : employee;
+}
+
+export function departmentName(department: DepartmentLabel) {
   return department.id === '0' || department.is_root ? '本组织' : department.name;
 }
 
-export function departmentPath(department: Department) {
+export function departmentPath(department: DepartmentLabel) {
   if (department.id === '0' || department.is_root) return '本组织';
   const path = department.path ?? [];
   // 仅省略路径开头的虚拟组织节点，不替换中间同名的真实部门。

@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import func, literal, select, union, union_all
 
 from app.persistence.models import ChangeLog, Department, Employee, LoginIdentity, PendingFact, SyncJob, SyncJobDetail, SystemSetting
-from app.sync.change_records import visible_record_ids
+from app.sync.change_records import historical_object_name, visible_record_ids
 from app.directory.mobile_visibility import protect_employee_history
 from app.web import utc_datetime
 
@@ -100,6 +100,8 @@ def add_job_context(db, rows, summaries):
             else:
                 summary['progress_total'] = row.total_count
         if row.status == 'succeeded':
+            # 兼容旧版自动重试成功后残留的任务错误，异常对象仍按明细计数展示。
+            summary['error_code'] = summary['error_detail'] = None
             summary['display_status'] = 'completed_with_errors' if row.failure_count else 'succeeded'
         summary['root_department_id'] = row.root_department_id
         summary['root_department_name'] = names.get(row.root_department_id)
@@ -168,7 +170,8 @@ def _job_result_rows(db, job, object_type=None, *, include_raw=False):
                   'delete' if any(log.before_data is not None and log.after_data is None for log in own) else
                   'update' if logs else 'unchanged' if detail.status == 'succeeded' else 'pending')
         yield {'id': detail.id, 'object_type': detail.object_type, 'object_id': detail.object_id,
-               'object_name': detail.object_name, 'status': detail.status, 'action': action,
+               'object_name': (detail.object_name or '').strip() or historical_object_name(logs),
+               'status': detail.status, 'action': action,
                'error_code': detail.error_code, 'error_message': detail.error_message,
                'attempt': detail.attempt, 'started_at': utc_datetime(detail.started_at),
                'finished_at': utc_datetime(detail.finished_at), 'change_log_id': detail.change_log_id,
@@ -176,11 +179,20 @@ def _job_result_rows(db, job, object_type=None, *, include_raw=False):
 
     # 覆盖降级、关系失效等也可能仅产生日志。
     for (kind, identifier), logs in logs_by_object.items():
-        name = next((log.after_data['name'] for log in logs
-                     if isinstance(log.after_data, dict) and log.after_data.get('name')), None)
         yield {'id': f'log-{logs[0].id}', 'object_type': kind, 'object_id': identifier,
-               'object_name': name, 'status': 'succeeded', 'action': 'update',
+               'object_name': historical_object_name(logs), 'status': 'succeeded', 'action': 'update',
                **_record_fields(kind, 'succeeded', logs, include_raw)}
+
+
+def _fill_missing_employee_names(db, rows):
+    # 仅旧任务缺少快照时批量查档案，包括已离职成员。搜索与显示共用补齐后的姓名。
+    missing = [row for row in rows if row['object_type'] == 'employee' and not row['object_name']]
+    if not missing:
+        return
+    ids = {row['object_id'] for row in missing}
+    names = dict(db.execute(select(Employee.id, Employee.name).where(Employee.id.in_(ids))).all())
+    for row in missing:
+        row['object_name'] = (names.get(row['object_id']) or '').strip() or row['object_id']
 
 
 def _add_result_avatars(db, rows):
@@ -194,6 +206,7 @@ def _add_result_avatars(db, rows):
 
 def job_details(db, job_id):
     rows = list(_job_result_rows(db, db.get(SyncJob, job_id), include_raw=True))
+    _fill_missing_employee_names(db, rows)
     _add_result_avatars(db, rows)
     return protect_employee_history(db, rows)
 
@@ -209,16 +222,21 @@ def _result_object_counts(db, job):
     return {kind: len(ids_by_kind[kind]) for kind in ('employee', 'department')}
 
 
-def job_result_page(db, job, *, object_type, change_type, keyword, page, page_size):
+def job_result_page(db, job, *, object_type, change_type, keyword, page, page_size, status=None):
     change_types = {'create', 'update', 'delete'} if change_type == 'changed' else {change_type}
     search = (keyword or '').strip().lower()
     matched = []
     for row in _job_result_rows(db, job, object_type):
+        result_status = row['status'] if row['status'] in ('succeeded', 'failed') else 'pending'
+        if status and result_status != status:
+            continue
         if change_type and row['change_type'] not in change_types:
             continue
-        if search and not any(search in value.lower() for value in (row['object_name'], row['object_id']) if value):
-            continue
         matched.append(row)
+    _fill_missing_employee_names(db, matched)
+    if search:
+        matched = [row for row in matched if search in (row['object_name'] or '').lower()
+                   or search in row['object_id'].lower()]
     total = len(matched)
     requested_page = page
     page = min(page, max(1, (total + page_size - 1) // page_size))

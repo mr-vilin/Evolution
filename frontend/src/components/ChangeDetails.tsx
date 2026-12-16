@@ -3,6 +3,7 @@ import { Avatar, Table } from 'antd';
 import { UserOutlined } from '@ant-design/icons';
 import { ChangeDepartments, type DepartmentItem } from './ChangeDepartments';
 import { EmployeeIdentity } from './EmployeeIdentity';
+import { formatJoinTime } from './SyncPresentation';
 import type { RawRecord } from './RawChangeDiff';
 
 interface PersonSummary { name: string; avatar_url?: string | null }
@@ -29,6 +30,7 @@ export interface OrganizationChange {
 }
 
 function displayValue(field: string, value: unknown): string {
+  if (field === 'join_time') return formatJoinTime(value);
   if (value === null || value === undefined || value === '') return '-';
   if (field === 'status') return value === 'active' ? '有效' : value === 'inactive' ? '失效' : String(value);
   if (typeof value === 'boolean') return value ? '是' : '否';

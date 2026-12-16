@@ -42,6 +42,21 @@ function SyncRawResult({ jobPath, row }: { jobPath: string; row: SyncJobDetail }
   </ResourceState>;
 }
 
+function SyncJobWarning({ job }: { job: SyncJob }) {
+  const reason = job.error_detail || job.error_code;
+  if (job.status === 'failed') {
+    return <Alert className="block-gap" showIcon type="warning" title="任务未全部完成，已入库的批次保留" description={reason} />;
+  }
+  if (job.status === 'queued' && reason) {
+    return <Alert className="block-gap" showIcon type="warning" title="等待自动重试" description={reason} />;
+  }
+  if ((job.failure_count ?? 0) > 0) {
+    return <Alert className="block-gap" showIcon type="warning" title="存在异常对象，请检查处理结果"
+      description={`有 ${job.failure_count} 个对象待核验`} />;
+  }
+  return null;
+}
+
 export function SyncJobPage() {
   const { id } = useParams<{ id: string }>();
   return <SyncJobDetailPage key={id} id={id} />;
@@ -53,6 +68,7 @@ function SyncJobDetailPage({ id }: { id?: string }) {
   const detail = useResource<SyncJob>(jobPath && jobPath + '/progress', true);
   const [objectType, setObjectType] = useState<'employee' | 'department'>('employee');
   const [busy, setBusy] = useState(false);
+  const [resultStatus, setResultStatus] = useState<string>();
   const [changeFilter, setChangeFilter] = useState<string | undefined>('changed');
   const [keyword, setKeyword] = useState('');
   const [search, setSearch] = useState('');
@@ -64,7 +80,7 @@ function SyncJobDetailPage({ id }: { id?: string }) {
   }
   const [rawRow, setRawRow] = useState<SyncJobDetail | null>(null);
   const resultPath = jobPath && jobPath + '/results' + query({
-    object_type: objectType, change_type: changeFilter, keyword: search, page, page_size: PAGE_SIZE,
+    object_type: objectType, change_type: changeFilter, status: resultStatus, keyword: search, page, page_size: PAGE_SIZE,
   });
   const results = useResource<SyncJobDetail[]>(resultPath, true);
   const job = detail.data;
@@ -136,7 +152,10 @@ function SyncJobDetailPage({ id }: { id?: string }) {
   </Space>}>
     <ResourceState {...detail} loading={!job && (detail.loading || !detail.error)}>{job && <>
       <Card title="基本信息"><Descriptions column={{ xs: 1, sm: 1, md: 3 }} items={[
-        { key: 'type', label: '任务类型', children: label(syncTypes, job.type) },
+        { key: 'type', label: '任务类型', children: <Space size={4}>
+          {label(syncTypes, job.type)}
+          <CopyValue label="任务 ID" value={job.job_id ?? job.id ?? id} />
+        </Space> },
         { key: 'scope', label: '任务范围', children: job.root_department_name ? `${job.root_department_name}及后代` : job.root_department_id ?? '全企业' },
         { key: 'trigger', label: '触发机制', children: job.trigger_label ?? '—' },
         { key: 'executor', label: '执行人', children: job.executor_name && job.executor_name !== '系统'
@@ -148,7 +167,7 @@ function SyncJobDetailPage({ id }: { id?: string }) {
         { key: 'start', label: '开始时间', children: formatTableTime(job.started_at) },
         { key: 'end', label: '结束时间', children: formatTableTime(job.finished_at) },
       ]} /></Card>
-      {(job.error_code || (job.failure_count ?? 0) > 0) && <Alert className="block-gap" showIcon type="warning" title={job.status === 'failed' ? '任务未全部完成，已入库的批次保留' : '存在异常对象，请检查处理结果'} description={job.error_detail || job.error_code || `有 ${job.failure_count} 个对象待核验`} />}
+      <SyncJobWarning job={job} />
     </>}</ResourceState>
       <div className="sync-section sync-results">
         <AdaptiveTableCard<SyncJobDetail> atPageEnd narrowLeftWidth={280} title="同步结果" rowKey={row => String(row.id ?? row.object_type + ':' + row.object_id)}
@@ -171,7 +190,7 @@ function SyncJobDetailPage({ id }: { id?: string }) {
                 <span className="event-object-name" tabIndex={0}>{row.object_name || row.object_id}</span></Tooltip>}
               <CopyValue label="对象 ID" value={row.object_id} /></div> },
             { key: 'change', title: '变更类型', width: 110, render: (_, row) => row.change_type
-              ? <Tag variant="filled" color={changeColors[row.change_type]}>{changeTypes[row.change_type]}</Tag> : '—' },
+              ? <Tag variant="filled" color={changeColors[row.change_type]}>{changeTypes[row.change_type]}</Tag> : '-' },
             { key: 'status', title: '处理结果', width: 120, render: (_, row) => {
               if (row.status === 'succeeded') return <Tag color="success">成功</Tag>;
               if (row.status !== 'failed') return <Tag>待处理</Tag>;
@@ -202,6 +221,10 @@ function SyncJobDetailPage({ id }: { id?: string }) {
             ]} />
             <Select aria-label="变更类型" allowClear placeholder="全部变更类型" value={changeFilter} style={{ width: 140 }}
               onChange={value => { setChangeFilter(value); changePage(1); }} options={changeOptions} />
+            <Select aria-label="处理结果" allowClear placeholder="全部处理结果" value={resultStatus} style={{ width: 140 }}
+              onChange={value => { setResultStatus(value); changePage(1); }} options={[
+                { value: 'succeeded', label: '成功' }, { value: 'failed', label: '失败' }, { value: 'pending', label: '待处理' },
+              ]} />
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新处理结果" onClick={() => {
               detail.reload();
               results.reload();

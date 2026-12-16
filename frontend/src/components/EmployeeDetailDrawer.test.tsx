@@ -29,6 +29,7 @@ it('抽屉展示真实ID、上级头像和入职日期，部门超过5个可展�
   expect(within(drawer).getByText('2026-11-07')).toBeTruthy();
   expect(within(drawer).getByAltText('测试上级的头像').getAttribute('src')).toBe(employee.leader_avatar_url);
   expect(within(drawer).getByText('营运中心 / 部门0')).toBeTruthy();
+  expect(within(drawer).queryByText('原')).toBeNull();
   expect(drawer.textContent).not.toContain('组织 /');
   expect(within(drawer).queryByText('部门5')).toBeNull();
   await userEvent.click(within(drawer).getByRole('button', { name: '查看更多（共 7 个）' }));
@@ -38,6 +39,24 @@ it('抽屉展示真实ID、上级头像和入职日期，部门超过5个可展�
   expect(within(drawer).getByText('已暂停').closest('.ant-tag')?.className).toContain('filled');
   expect(within(drawer).queryByText('已激活')).toBeNull();
   expect(within(drawer).getByText('正式员工').closest('.ant-tag')).toBeNull();
+});
+
+it('离职成员的部门组前只显示一个原标签，展开后保留，缺少历史部门时只显示短横', async () => {
+  const former = { ...employee, account_status: { is_resigned: true } };
+  vi.stubGlobal('fetch', async (url: string) => envelope({
+    ...former, departure: url.endsWith('/history') ? {
+      departments: employee.departments, source: 'history', detected_at: '2026-12-03T07:23:00Z',
+    } : undefined,
+  }));
+  const view = render(<App><EmployeeDetailDrawer employeeId="history" onClose={() => {}} /></App>);
+  const group = (await screen.findByText('部门0')).closest('.employee-detail-departments')!;
+  expect(group.firstElementChild?.textContent).toBe('原');
+  expect(group.firstElementChild?.classList.contains('employee-former')).toBe(true);
+  await userEvent.click(screen.getByRole('button', { name: '查看更多（共 7 个）' }));
+  expect(group.textContent).toBe('原部门0部门1部门2部门3部门4部门5部门6');
+  view.rerender(<App><EmployeeDetailDrawer employeeId="missing" onClose={() => {}} /></App>);
+  await screen.findByText('离职前任职信息');
+  expect(screen.getByRole('dialog').querySelector('.employee-detail-departments')?.textContent).toBe('-');
 });
 
 it('切换成员不展示前一个人的资料，读取失败可重试，关闭不再请求', async () => {

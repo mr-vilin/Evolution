@@ -10,6 +10,7 @@ from sqlalchemy import or_, select
 from app.persistence.models import WorkerLease, SyncJob, EventInbox, SystemSetting, DatasetState, Department, Employee, EmployeeDepartment, PendingFact, ChangeLog, SyncStaging
 from app.feishu.client import FeishuClient
 from app.feishu.initialization_requests import FeishuRequestFailure
+from app.feishu.sync_diagnostics import sync_diagnostics
 from app.sync.collector import Candidate
 from app.persistence.repositories import SqlSyncJobRepository
 from app.capabilities.receipts import ReceiptRepository
@@ -110,7 +111,9 @@ class Worker:
                 previous_departments,previous_users=self._previous_scope(root)
                 candidate = self._staged_candidate(job)
                 if candidate is None:
-                    candidate = self.collector.collect(root,previous_departments=previous_departments,previous_users=previous_users)
+                    with sync_diagnostics(job.id, job.attempt):
+                        candidate = self.collector.collect(root, previous_departments=previous_departments,
+                                                           previous_users=previous_users)
                     self._stage_candidate(job.id, candidate)
                 with self.sessions() as db:
                     if db.get(SystemSetting,'coverage_invalidated'): candidate.coverage_status='unknown'

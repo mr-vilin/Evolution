@@ -3,8 +3,45 @@ import { Avatar, Table } from 'antd';
 import { ChangeDepartments } from './ChangeDepartments';
 import { isRecord, leaderList, personValue, rawValue } from './ChangePeople';
 import type { FeishuEventDetail } from './FeishuEventPresentation';
+import { formatJoinTime } from './SyncPresentation';
 
 type People = FeishuEventDetail['people'];
+
+const memberStatusLabels: Record<string, string> = {
+  is_exited: '退出企业', is_frozen: '账号冻结', is_unjoin: '未加入', is_resigned: '离职状态', is_activated: '账号激活',
+};
+
+function memberStatus(value: unknown, labels: FeishuEventDetail['field_labels']) {
+  if (value == null) return '-';
+  if (!isRecord(value)) return rawValue(value);
+  const keys = [
+    ...Object.keys(memberStatusLabels).filter(key => Object.hasOwn(value, key)),
+    ...Object.keys(value).filter(key => !Object.hasOwn(memberStatusLabels, key)),
+  ];
+  if (!keys.length) return '-';
+  return keys.map(key => {
+    const name = labels && Object.hasOwn(labels, key) ? labels[key] :
+      Object.hasOwn(memberStatusLabels, key) ? memberStatusLabels[key] : key;
+    const flag = value[key];
+    return <div key={key}>{name}：{flag === true ? '是' : flag === false ? '否' : rawValue(flag ?? undefined)}</div>;
+  });
+}
+
+function customValue(value: unknown): string {
+  if (Array.isArray(value)) return value.map(customValue).join('、') || '-';
+  if (isRecord(value)) return customValue(value.option_value ?? value.text ?? value.name ?? value.option_id);
+  return value == null || !String(value).trim() ? '-' : String(value);
+}
+
+function customAttributes(value: unknown, labels: FeishuEventDetail['field_labels']) {
+  if (!Array.isArray(value) || !value.length) return '-';
+  return value.map((item, index) => {
+    if (!isRecord(item)) return <div key={index}>{customValue(item)}</div>;
+    const id = typeof item.id === 'string' ? item.id : '';
+    const name = labels?.[`custom_attrs.${id}`] || (typeof item.name === 'string' && item.name.trim()) || id || '未知字段';
+    return <div key={index}>{name}：{customValue(item.value)}</div>;
+  });
+}
 
 function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -61,17 +98,16 @@ export function EventChanges({ event }: { event: FeishuEventDetail }) {
     const previous = Object.hasOwn(before, field) ? before[field] : undefined;
     const next = Object.hasOwn(after, field) ? after[field] : undefined;
     if (sameValue(previous, next)) return [];
-    if (field === 'custom_attrs') {
-      const items = event?.changes?.filter(item => item.field.startsWith('custom_attrs.'));
-      if (items?.length && items.every(item => Object.hasOwn(item, 'before'))) {
-        return items.filter(item => !sameValue(item.before, item.after));
-      }
-    }
     return [{ field, before: previous, after: next }];
   });
   if (member && event.department_change) rows.push({ field: 'departments', ...event.department_change });
 
   function value(row: (typeof rows)[number], side: 'before' | 'after') {
+    if (member && row.field === 'join_time' && row[side] !== '') {
+      return <span className="sync-caption">{formatJoinTime(row[side])}</span>;
+    }
+    if (member && row.field === 'status') return memberStatus(row[side], event.field_labels);
+    if (row.field === 'custom_attrs') return customAttributes(row[side], event.field_labels);
     if (member && row.field === 'departments' && event.department_change) {
       return <ChangeDepartments departments={event.department_change[side]} accent={side === 'after'} />;
     }
@@ -82,7 +118,9 @@ export function EventChanges({ event }: { event: FeishuEventDetail }) {
   return <Table rowKey="field" size="small" dataSource={rows} pagination={false} locale={{ emptyText: '暂无可展示的字段变化' }}
           columns={[
             { key: 'field', title: '字段', dataIndex: 'field', render: (field: string) =>
-              Object.hasOwn(event.field_labels ?? {}, field) ? event.field_labels![field] : field },
+              Object.hasOwn(event.field_labels ?? {}, field) ? event.field_labels![field] :
+                member && field === 'status' ? '状态' :
+                field === 'custom_attrs' ? '自定义字段' : field },
             { key: 'before', title: '事件前', render: (_, row) => value(row, 'before') },
             { key: 'after', title: '事件后', render: (_, row) => value(row, 'after') },
           ]} />;

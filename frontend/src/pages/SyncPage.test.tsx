@@ -12,6 +12,47 @@ const meta = { dataset_epoch: 'e', data_version: 1, next_cursor: null };
 function setup(path = '/sync') {
   render(<App><MemoryRouter initialEntries={[path]}><Address /><Routes><Route path="/sync" element={<SyncPage />} /><Route path="/sync/jobs/:id" element={<SyncJobPage />} /></Routes></MemoryRouter></App>);
 }
+it('任务类型右侧复制当前任务 ID，剪贴板不可用时可手动复制', async () => {
+  const user = userEvent.setup();
+  const job = { job_id: 'Job-Aa12', type: 'reconcile', status: 'succeeded', phase: 'published' };
+  vi.stubGlobal('fetch', async (url: string) => Response.json({
+    data: url.endsWith('/progress') ? job : [], meta,
+  }));
+  setup('/sync/jobs/' + job.job_id);
+  const button = await screen.findByRole('button', { name: '复制任务 ID' });
+  expect(button.closest('.ant-descriptions-item-content')?.textContent).toBe('全量校准任务');
+  await user.click(button);
+  expect(await navigator.clipboard.readText()).toBe(job.job_id);
+  expect(await screen.findByText('已复制')).toBeTruthy();
+
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
+  try {
+    await user.click(button);
+    expect(await screen.findByText('复制失败，请手动复制任务 ID')).toBeTruthy();
+    expect(screen.getByText(job.job_id)).toBeTruthy();
+  } finally {
+    write.mockRestore();
+  }
+});
+it.each([
+  ['succeeded', 0, null],
+  ['succeeded', 2, '有 2 个对象待核验'],
+  ['failed', 0, '飞书读取失败'],
+  ['queued', 0, '等待自动重试'],
+  ['running', 0, null],
+] as const)('任务状态 %s、失败数 %i 时区分本次结果与历史错误', async (status, failure_count, expected) => {
+  const job = { job_id: 'retry', type: 'reconcile', status, failure_count, retry_count: 1,
+    error_code: 'FEISHU_UNAVAILABLE', error_detail: '飞书读取失败' };
+  vi.stubGlobal('fetch', async (url: string) => Response.json({
+    data: url.endsWith('/progress') ? job : [], meta,
+  }));
+  setup('/sync/jobs/retry');
+  await screen.findByText('全量校准任务');
+  if (expected) expect(screen.getByText(expected)).toBeTruthy();
+  else expect(screen.queryByRole('alert')).toBeNull();
+  expect(Boolean(screen.queryByText('存在异常对象，请检查处理结果'))).toBe(failure_count > 0);
+  if (status === 'succeeded') expect(screen.queryByText('飞书读取失败')).toBeNull();
+});
 it('旧任务链接进入独立详情，默认成员并能查看新增及关系变更', async () => {
   const paths: string[] = [];
   let releaseResults!: () => void;
@@ -35,7 +76,8 @@ it('旧任务链接进入独立详情，默认成员并能查看新增及关系�
       { id: 10, object_type: 'employee', before: null, after: { name: '测试成员' } },
     ], meta });
     if (url === '/admin/api/organization-changes?object_type=employee&record_id=10') return Response.json({ data: [{
-      id: 10, changes: [{ field: 'membership:d1', before: null, after: '主部门' }],
+      id: 10, changes: [{ field: 'membership:d1', before: null, after: '主部门' },
+        { field: 'join_time', label: '入职时间', before: 0, after: 1776849740 }],
       department_change: { field: 'departments', before: [], after: [{ id: 'd1', name: '运营门店', primary: true }] },
     }], meta });
     if (url === '/admin/api/status') return Response.json({ data: { initialized_at: '2026-11-01T00:00:00Z', coverage_status: 'unknown', connection: { status: 'degraded' } }, meta });
@@ -54,6 +96,7 @@ it('旧任务链接进入独立详情，默认成员并能查看新增及关系�
   expect(screen.queryByText('运营门店')).toBeNull();
   fireEvent.click(document.querySelector('.ant-table-row-expand-icon-collapsed')!);
   expect(await screen.findByText('运营门店')).toBeTruthy();
+  expect(screen.getByText('入职时间').closest('tr')?.textContent).toBe('入职时间-2026-04-22 17:22:20');
   expect(screen.getByText('主部门')).toBeTruthy();
   expect(screen.getByText('变更前', { selector: 'th' })).toBeTruthy();
   expect(screen.getByText('变更后', { selector: 'th' })).toBeTruthy();
@@ -120,6 +163,62 @@ it('列表显示业务信息及筛选，不再展示内部任务 ID 和事件面
   await waitFor(() => expect(paths.some(path => path.includes('type=subtree'))).toBe(true));
   expect(paths.some(path => path.includes('/sync/events'))).toBe(false);
 });
+it('筛选失败时回到第一页并保留有变化，刷新保留两个条件', async () => {
+  const requests: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/progress')) return Response.json({ data: { type: 'full', status: 'succeeded' }, meta });
+    const params = new URLSearchParams(url.split('?')[1]);
+    requests.push(params);
+    const failed = params.get('status') === 'failed';
+    return Response.json({ data: [{ object_type: 'employee', object_id: 'u', object_name: failed ? '失败成员' : '普通成员',
+      status: failed ? 'failed' : 'succeeded' }], meta: { page: Number(params.get('page')), total: failed ? 1 : 21 } });
+  });
+  setup('/sync/jobs/filter');
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  await user.click(await screen.findByTitle('2'));
+  await waitFor(() => expect(requests.at(-1)?.get('page')).toBe('2'));
+  expect(requests.at(-1)?.get('change_type')).toBe('changed');
+  await user.click(screen.getByLabelText('处理结果'));
+  await user.click(screen.getByText('失败', { selector: '.ant-select-item-option-content' }));
+  expect(await screen.findByText('失败成员')).toBeTruthy();
+  expect(requests.at(-1)?.get('page')).toBe('1');
+  expect(requests.at(-1)?.get('change_type')).toBe('changed');
+  expect(screen.getByText('有变化')).toBeTruthy();
+  const count = requests.length;
+  await user.click(screen.getByLabelText('刷新处理结果'));
+  await waitFor(() => expect(requests.length).toBeGreaterThan(count));
+  expect(requests.at(-1)?.get('status')).toBe('failed');
+  expect(requests.at(-1)?.get('change_type')).toBe('changed');
+});
+
+it('切换处理结果时保留默认、手动选择和手动清空的变更类型', async () => {
+  let params = new URLSearchParams();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/progress')) return Response.json({ data: { type: 'full', status: 'succeeded' }, meta });
+    params = new URLSearchParams(url.split('?')[1]);
+    return Response.json({ data: [], meta: { page: 1, total: 0 } });
+  });
+  setup('/sync/jobs/filter');
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  async function select(label: string, option: string) {
+    await user.click(await screen.findByLabelText(label));
+    await user.click(screen.getByText(option, { selector: '.ant-select-item-option-content' }));
+  }
+  await select('处理结果', '待处理');
+  await waitFor(() => expect(params.get('status')).toBe('pending'));
+  expect(params.get('change_type')).toBe('changed');
+  await select('变更类型', '更新');
+  await select('处理结果', '失败');
+  await waitFor(() => expect(params.get('status')).toBe('failed'));
+  expect(params.get('change_type')).toBe('update');
+  await user.click(screen.getByLabelText('变更类型').closest('.ant-select')!.querySelector('.ant-select-clear')!);
+  await waitFor(() => expect(params.has('change_type')).toBe(false));
+  await select('处理结果', '成功');
+  await waitFor(() => expect(params.get('status')).toBe('succeeded'));
+  expect(params.has('change_type')).toBe(false);
+  expect(screen.getByText('全部变更类型')).toBeTruthy();
+});
+
 it('同步结果可以翻到服务端第二页并在搜索时回到第一页', async () => {
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/progress')) return Response.json({ data: { type: 'full', status: 'succeeded' }, meta });

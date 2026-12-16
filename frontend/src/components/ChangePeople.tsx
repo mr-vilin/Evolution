@@ -8,7 +8,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function rawValue(value: unknown) {
   if (value === undefined) return '-';
-  return typeof value === 'string' && value !== '' ? value : JSON.stringify(value);
+  if (value === '') return <Tag variant="filled">空</Tag>;
+  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
 type People = FeishuEventDetail['people'];

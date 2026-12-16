@@ -203,6 +203,28 @@ class Employee(Base):
     )
 
 
+class EmployeeDepartureSnapshot(Base):
+    __tablename__ = "employee_departure_snapshot"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="离职任职快照自增标识")
+    employee_id: Mapped[str] = mapped_column(String(191), comment="离职员工稳定标识")
+    publication_id: Mapped[str] = mapped_column(String(32), comment="本次任职结束的组织同步事务标识")
+    detected_at: Mapped[datetime] = mapped_column(DateTime, comment="同步检测到任职结束的UTC时间，非人事离职日期")
+    source: Mapped[str] = mapped_column(String(16), comment="任职信息来源：publication 同步留存，history 变更日志还原")
+    job_id: Mapped[str | None] = mapped_column(String(191), comment="关联的同步任务标识，事件直接发布时可为空")
+    event_id: Mapped[str | None] = mapped_column(String(191), comment="关联的飞书事件标识，非事件同步时为空")
+    primary_department_id: Mapped[str | None] = mapped_column(String(191), comment="离职前主部门标识，无法确认时为空")
+    departments: Mapped[list] = mapped_column(JSON, comment="离职前有效部门的标识、名称和当时的路径，空数组表示无可用记录")
+    job_title: Mapped[str | None] = mapped_column(String(255), comment="离职前最后记录的职务，未设置或无法确认时为空")
+    profile: Mapped[dict] = mapped_column(JSON, comment="离职前直属上级、成员类型、门店属性和权限角色的标识和展示名称，仅供历史展示")
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text('CURRENT_TIMESTAMP'), comment="快照创建UTC时间")
+    update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp('CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'), comment="快照最后更新UTC时间")
+    __table_args__ = (
+        UniqueConstraint("employee_id", "publication_id", name="uk_employee_id_publication_id"),
+        Index("idx_employee_id_id", "employee_id", "id"),
+        _table_args("员工离职前任职快照，仅供管理员查阅"),
+    )
+
+
 class EmployeeDepartment(Base):
     __tablename__ = "employee_department"
     employee_id: Mapped[str] = mapped_column(SOURCE_ID, ForeignKey("employee.id"), primary_key=True, comment="员工标识")

@@ -37,12 +37,12 @@ def test_wechat_downgrade_preflights_data_before_altering_schema(migration_datab
     before = schema_snapshot(engine)
 
     with pytest.raises(RuntimeError, match='WECHAT_MINIPROGRAM_DOWNGRADE_EVIDENCE'):
-        command.downgrade(config, '-2')
+        command.downgrade(config, '0034_cost_collection')
 
     assert schema_snapshot(engine) == before
     assert database_ready(engine)['schema'] == 'ready'
 
-    command.downgrade(config, '-1')
+    command.downgrade(config, '0035_wechat_miniprogram')
     with engine.connect() as connection:
         record = connection.execute(text('SELECT orders_enabled, shipping_time FROM wechat_miniprogram')).one()
         assert tuple(record) == (1, '22:00')

@@ -95,6 +95,23 @@ def decode_response(response):
     raise FeishuRequestFailure('FEISHU_API_ERROR', '接口拒绝请求', **fields)
 
 
+@contextmanager
+def suppress_transport_logs():
+    # HTTPX 请求行包含完整 URL，httpcore 调试事件也可能带有报头。仅过滤当前采集线程。
+    thread_id = threading.get_ident()
+
+    def other_thread(record):
+        return record.thread != thread_id
+
+    with ExitStack() as stack:
+        for name in ('httpx', 'httpcore.connection', 'httpcore.http11', 'httpcore.http2',
+                     'httpcore.proxy', 'httpcore.socks'):
+            transport_logger = logging.getLogger(name)
+            transport_logger.addFilter(other_thread)
+            stack.callback(transport_logger.removeFilter, other_thread)
+        yield
+
+
 class InitializationRequests:
     def __init__(self, job_id, check_lease, runner, http):
         self.job_id = job_id
@@ -106,19 +123,7 @@ class InitializationRequests:
     @classmethod
     @contextmanager
     def open(cls, job_id, check_lease, transport):
-        # HTTPX 的 INFO 请求行包含完整 URL，httpcore 的 DEBUG 事件也可能带有报头。
-        # 仅过滤当前初始化线程的底层报文，其他线程继续使用原有日志配置。
-        thread_id = threading.get_ident()
-        def other_thread(record):
-            return record.thread != thread_id
-
-        with ExitStack() as stack:
-            for name in ('httpx', 'httpcore.connection', 'httpcore.http11', 'httpcore.http2',
-                         'httpcore.proxy', 'httpcore.socks'):
-                transport_logger = logging.getLogger(name)
-                transport_logger.addFilter(other_thread)
-                stack.callback(transport_logger.removeFilter, other_thread)
-            runner = stack.enter_context(asyncio.Runner())
+        with suppress_transport_logs(), asyncio.Runner() as runner:
             http = httpx.AsyncClient(transport=transport, timeout=20, follow_redirects=False)
             try:
                 yield cls(job_id, check_lease, runner, http)
