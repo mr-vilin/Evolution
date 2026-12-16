@@ -90,8 +90,8 @@ export default function FeishuEventsPage() {
             onChange={value => { setTime(value?.[0] && value?.[1] ? [value[0], value[1]] : null); setPage(1); }} />
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新事件" onClick={resource.reload} /></Tooltip>
         </Space>
-        <Input.Search allowClear placeholder="搜索事件 ID 或对象 ID" value={keyword} maxLength={191}
-          onChange={event => { setKeyword(event.target.value); setPage(1); }} style={{ maxWidth: 260 }} />
+        <Input.Search allowClear placeholder="搜索对象名称、事件 ID 或对象 ID" value={keyword} maxLength={191}
+          onChange={event => { setKeyword(event.target.value); setPage(1); }} style={{ maxWidth: 280 }} />
       </div>
       {!showTable && <ResourceState {...resource} empty={!resource.data?.length}><span /></ResourceState>}
     </AdaptiveTableCard>

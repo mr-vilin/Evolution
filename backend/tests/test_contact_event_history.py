@@ -131,6 +131,26 @@ def test_event_body_and_custom_changes_preserve_original_values(sessions):
     assert changes['mobile'] == {'field': 'mobile', 'after': '123456789'}
 
 
+def test_event_custom_labels_include_unchanged_fields_without_mutating_payload(sessions):
+    from app.persistence.models import FeishuConnection, SystemSetting
+    with sessions.begin() as db:
+        db.add(FeishuConnection(id=1, status='connected', app_id='a', tenant_key='t',
+                                custom_attrs={'store_attribute': 'C-store', 'permission_role': 'C-role'}))
+        db.add(SystemSetting(setting_key='change_field_labels.employee',
+                             value=json.dumps({'custom_attrs': '自定义字段', 'permission_role_name': '权限角色'})))
+    store = {'id': 'C-store', 'type': 'TEXT', 'value': {'text': '加盟店'}}
+    role = {'id': 'C-role', 'type': 'ENUMERATION', 'value': {'option_id': 'opt', 'option_value': '盟友'}}
+    old = {'custom_attrs': [store]}
+    new = {'user_id': 'u', 'custom_attrs': [store, role]}
+    deliver(sessions, 'custom', old, new, 1000, kind='user')
+    event = detail(sessions, 'custom')
+    assert event['field_labels']['custom_attrs.C-store'] == '门店属性'
+    assert event['field_labels']['custom_attrs.C-role'] == '权限角色'
+    assert event['payload']['event'] == {'old_object': old, 'object': new}
+    assert [item for item in event['changes'] if item['field'].startswith('custom_attrs.')] == [
+        {'field': 'custom_attrs.C-role', 'after': role}]
+
+
 def test_scope_event_keeps_groups_and_unknown_fields(sessions):
     from app.feishu.events import receive
     body = {'added': {'user_groups': [{'id': 'g'}], 'users': [{'union_id': 'u'}]},

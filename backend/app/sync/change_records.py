@@ -140,6 +140,14 @@ def visible_record_ids(logs):
     return ids
 
 
+def historical_object_name(logs):
+    for log in reversed(logs):
+        for name in (log.object_name, (log.after_data or {}).get('name'), (log.before_data or {}).get('name')):
+            if isinstance(name, str) and name.strip():
+                return name
+    return None
+
+
 def _record(logs, object_type, jobs, names, departments, executors, snapshots):
     created, fields = _business_fields(logs)
     differences = []
@@ -165,12 +173,9 @@ def _record(logs, object_type, jobs, names, departments, executors, snapshots):
     source = last.sync_source or (job.type if job else None)
     executor = executors.get(job.id) if job else {'name': '系统', 'avatar_url': None, 'is_user': False}
     actor_name = last.executor_name or executor['name']
-    historical_name = next((log.object_name or (log.after_data or {}).get('name') or
-                            (log.before_data or {}).get('name') for log in reversed(logs)
-                            if log.object_name or (log.after_data or {}).get('name') or (log.before_data or {}).get('name')), None)
     return {
         'id': last.id, 'object_type': object_type, 'object_id': last.object_id,
-        'object_name': historical_name or names.get(last.object_id) or last.object_id,
+        'object_name': historical_object_name(logs) or names.get(last.object_id) or last.object_id,
         'source': source if source in SYNC_SOURCES else None, 'action': action,
         'actor': actor_name,
         'actor_avatar_url': executor['avatar_url'] if actor_name == executor['name'] else None,

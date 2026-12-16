@@ -5,7 +5,8 @@ from urllib.parse import quote
 
 import httpx
 
-from .initialization_requests import FeishuRequestFailure, InitializationRequests
+from .initialization_requests import OPERATIONS, FeishuRequestFailure, InitializationRequests
+from .sync_diagnostics import current_sync
 
 
 class FeishuClient:
@@ -36,24 +37,49 @@ class FeishuClient:
     def _request(self, method, path, token=None, *, operation=None, **kwargs):
         if operation and self.initialization_requests:
             return self.initialization_requests.request(operation, method, path, token, **kwargs)
+        diagnostics = current_sync.get() if operation in OPERATIONS else None
+        started = time.monotonic()
+        response = None
         try:
             response = self.http.request(method, 'https://open.feishu.cn/open-apis/' + path, headers={'Authorization': 'Bearer ' + token} if token else {}, **kwargs)
-            if response.status_code == 400:
-                error = response.json()
-                if isinstance(error, dict) and error.get('code') == 99991672:
-                    raise RuntimeError('FEISHU_PERMISSION_REQUIRED')
             response.raise_for_status()
             payload = response.json()
-            if payload.get('code') != 0:
-                raise RuntimeError('FEISHU_API_ERROR')
-            return payload
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
+        except httpx.HTTPStatusError as exc:
+            response = exc.response
+            payload = None
+            if diagnostics or response.status_code == 400:
+                try:
+                    payload = response.json()
+                except (ValueError, TypeError):
+                    pass
+            permission = response.status_code == 400 and isinstance(payload, dict) and payload.get('code') == 99991672
+            code = 'FEISHU_PERMISSION_REQUIRED' if permission else 'FEISHU_UNAVAILABLE'
+            if diagnostics:
+                diagnostics.record(operation, method, started, response, payload)
+                diagnostics.failed(code, 'HTTPStatusError')
+            raise RuntimeError(code) from None
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError) as exc:
+            if diagnostics:
+                diagnostics.record(operation, method, started, response, None)
+                diagnostics.failed('FEISHU_UNAVAILABLE', type(exc).__name__)
             raise RuntimeError('FEISHU_UNAVAILABLE') from None
+        if diagnostics:
+            diagnostics.record(operation, method, started, response, payload)
+        if not isinstance(payload, dict):
+            raise self._invalid_response('FEISHU_UNAVAILABLE', '响应格式异常')
+        if payload.get('code') != 0:
+            if diagnostics:
+                diagnostics.failed('FEISHU_API_ERROR', 'FeishuAPIError')
+            raise RuntimeError('FEISHU_API_ERROR')
+        return payload
 
     def _invalid_response(self, code, reason):
         if self.initialization_requests:
             return FeishuRequestFailure(code, reason, exception_type='InvalidResponse',
                                         **self.initialization_requests.last_response)
+        diagnostics = current_sync.get()
+        if diagnostics:
+            diagnostics.failed(code, 'InvalidResponse')
         return RuntimeError(code)
 
     def _token(self, kind):

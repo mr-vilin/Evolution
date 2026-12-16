@@ -95,7 +95,7 @@ it('从变更记录跳转，按旧字段展示差异并查看完整载荷', asyn
   expect(screen.getByText('返回飞书事件').getAttribute('href')).toBe('/feishu-events');
 });
 
-it('事件列表支持 ID 检索及详情跳转', async () => {
+it('事件列表支持对象名称和 ID 检索及详情跳转', async () => {
   const paths = setup('/feishu-events');
   await screen.findByText('测试员工');
   expect(screen.getByLabelText('复制事件 ID')).toBeTruthy();
@@ -107,7 +107,13 @@ it('事件列表支持 ID 检索及详情跳转', async () => {
   expect(screen.getByText('飞书事件连接状态')).toBeTruthy();
   expect(screen.getByText('成员变更')).toBeTruthy();
   expect(paths.some(path => path.includes('page=1') && path.includes('sort=desc'))).toBe(true);
-  fireEvent.change(screen.getByPlaceholderText('搜索事件 ID 或对象 ID'), { target: { value: 'u1' } });
+  const search = screen.getByPlaceholderText('搜索对象名称、事件 ID 或对象 ID');
+  fireEvent.change(search, { target: { value: ' 员工 ' } });
+  await waitFor(() => expect(paths.some(path => {
+    const params = new URL(path, 'http://local').searchParams;
+    return params.get('keyword') === '员工' && params.get('page') === '1' && params.get('sort') === 'asc';
+  })).toBe(true));
+  fireEvent.change(search, { target: { value: 'u1' } });
   await waitFor(() => expect(paths.some(path => path.startsWith('/admin/api/sync/events?') && path.includes('keyword=u1'))).toBe(true));
   fireEvent.click(await screen.findByLabelText('查看详情'));
   await screen.findByText('基本信息');
@@ -147,22 +153,129 @@ it.each(['/feishu-events', '/feishu-events/event-1'])('成员部门在 %s 合并
   expect(changes.getAllByRole('row')).toHaveLength(2);
 });
 
-it('成员新增的列表展开显示新增字段和头像', async () => {
+it.each(['/feishu-events', '/feishu-events/event-1'])('在 %s 的事件前后仅为空字符串显示「空」标签，缺失字段保留短横', async path => {
+  setup(path, undefined, {
+    event_type: 'contact.user.updated_v3',
+    payload: { event: {
+      old_object: { job_title: '', nickname: '空', removed: '', join_time: '' },
+      object: { job_title: '门店负责人', nickname: '', join_time: 0 },
+    } },
+    field_labels: { job_title: '职务', nickname: '昵称', removed: '已移除字段', join_time: '入职时间' },
+  });
+  if (path === '/feishu-events') {
+    await screen.findByText('测试员工');
+    fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+  }
+  const cells = (label: string) => within(screen.getByText(label).closest('tr')!).getAllByRole('cell');
+  await screen.findByText('门店负责人');
+  expect(cells('职务')[1].querySelector('.ant-tag')?.textContent).toBe('空');
+  expect(cells('职务')[2].textContent).toBe('门店负责人');
+  expect(cells('昵称')[1].textContent).toBe('空');
+  expect(cells('昵称')[1].querySelector('.ant-tag')).toBeNull();
+  expect(cells('昵称')[2].querySelector('.ant-tag')?.textContent).toBe('空');
+  expect(cells('已移除字段')[2].textContent).toBe('-');
+  expect(cells('入职时间')[1].querySelector('.ant-tag')?.textContent).toBe('空');
+  expect(cells('入职时间')[2].textContent).toBe('-');
+});
+
+it.each(['/feishu-events', '/feishu-events/event-1'])('成员新增在 %s 的状态按固定顺序分行展示中文是非值', async path => {
+  setup(path, undefined, {
+    event_type: 'contact.user.created_v3',
+    payload: { event: { object: { status: {
+      is_activated: false, is_frozen: false, is_resigned: false, is_unjoin: true, is_exited: false,
+    } } } },
+    field_labels: { status: '状态', is_frozen: '账号冻结', is_activated: '账号激活' },
+  });
+  if (path === '/feishu-events') {
+    await screen.findByText('测试员工');
+    fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+  }
+  const cells = within((await screen.findByText('退出企业：否')).closest('tr')!).getAllByRole('cell');
+  expect(cells[0].textContent).toBe('状态');
+  expect(cells[1].textContent).toBe('-');
+  expect(Array.from(cells[2].children, child => child.textContent)).toEqual([
+    '退出企业：否', '账号冻结：否', '未加入：是', '离职状态：否', '账号激活：否',
+  ]);
+});
+
+it('成员状态变化沿用配置名称，按两侧实际字段展示，未提供的状态不推断为否', async () => {
+  setup('/feishu-events/event-1', undefined, {
+    event_type: 'contact.user.updated_v3',
+    payload: { event: {
+      old_object: { status: { is_frozen: false, is_exited: null } },
+      object: { status: { is_frozen: true, other_flag: false } },
+    } },
+    field_labels: { status: '成员状态', is_frozen: '冻结标志' },
+  });
+  const cells = within((await screen.findByText('成员状态')).closest('tr')!).getAllByRole('cell');
+  expect(cells[1].textContent).toBe('退出企业：-冻结标志：否');
+  expect(cells[2].textContent).toBe('冻结标志：是other_flag：否');
+});
+
+it.each(['/feishu-events', '/feishu-events/event-1'])('自定义字段在 %s 以完整前后快照分行展示', async path => {
+  const store = { id: 'C-store', type: 'TEXT', value: { text: '加盟店' } };
+  const role = { id: 'C-role', type: 'ENUMERATION', value: { option_id: 'internal', option_value: '盟友' } };
+  setup(path, undefined, {
+    event_type: 'contact.user.updated_v3',
+    payload: { event: { old_object: { custom_attrs: [store] }, object: { custom_attrs: [store, role] } } },
+    field_labels: { custom_attrs: '自定义字段', 'custom_attrs.C-store': '门店属性', 'custom_attrs.C-role': '权限角色' },
+    changes: [{ field: 'custom_attrs.C-role', after: role }],
+  });
+  if (path === '/feishu-events') {
+    await screen.findByText('测试员工');
+    fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
+  }
+  const row = (await screen.findByText('自定义字段')).closest('tr')!;
+  const cells = within(row).getAllByRole('cell');
+  expect(cells[1].textContent).toBe('门店属性：加盟店');
+  expect(Array.from(cells[2].children, child => child.textContent)).toEqual(['门店属性：加盟店', '权限角色：盟友']);
+  expect(row.textContent).not.toMatch(/C-store|C-role|internal|option_value/);
+});
+
+it('删除自定义字段时保留原值，未知 ID 回退且空值显示短横', async () => {
+  const attrs = [{ id: 'external', value: { text: '  ' } }, { id: 'count', value: 0 }, { id: 'enabled', value: false }];
+  setup('/feishu-events/event-1', undefined, {
+    event_type: 'contact.user.updated_v3',
+    payload: { event: { old_object: { custom_attrs: attrs }, object: { custom_attrs: [] } } },
+    changes: attrs.map(item => ({ field: 'custom_attrs.' + item.id, before: item })),
+  });
+  const cells = within((await screen.findByText('自定义字段')).closest('tr')!).getAllByRole('cell');
+  expect(cells[1].textContent).toBe('external：-count：0enabled：false');
+  expect(cells[2].textContent).toBe('-');
+});
+
+it('成员新增的列表展开保留自动列宽，入职时间按北京时间显示', async () => {
   setup('/feishu-events', undefined, {
     event_type: 'contact.user.created_v3',
     payload: { event: { object: {
       name: '新成员甲',
+      join_time: 1796256000,
       avatar: { avatar_72: 'https://example.test/new-member.png', avatar_origin: 'https://example.test/full.png' },
     } } },
-    field_labels: { name: '名称', avatar: '头像' },
+    field_labels: { name: '名称', avatar: '头像', join_time: '入职时间' },
   });
   await screen.findByText('测试员工');
   fireEvent.click(screen.getByRole('button', { name: /Expand row|展开行/ }));
   const name = await screen.findByText('新成员甲');
   expect(name.closest('tr')?.textContent).toBe('名称-新成员甲');
+  expect(name.closest('table')!.querySelector('col[style*="width"]')).toBeNull();
+  expect(screen.getByText('入职时间').closest('tr')?.textContent).toBe('入职时间-2026-12-03 08:00:00');
   const avatar = within(screen.getByText('头像').closest('tr')!);
   expect(avatar.getByText('-')).toBeTruthy();
   expect(avatar.getByRole('img', { name: '事件后头像' }).getAttribute('src')).toBe('https://example.test/new-member.png');
+});
+
+it.each([
+  ['1795392000', 1796256000, '2026-11-23 08:00:00', '2026-12-03 08:00:00'],
+  [0, 'invalid', '-', '-'],
+])('成员变更详情格式化入职时间 %s → %s', async (before, after, expectedBefore, expectedAfter) => {
+  setup('/feishu-events/event-1', undefined, {
+    event_type: 'contact.user.updated_v3',
+    payload: { event: { old_object: { join_time: before }, object: { join_time: after } } },
+    field_labels: { join_time: '入职时间' },
+  });
+  const row = (await screen.findByText('入职时间')).closest('tr')!;
+  expect(within(row).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['入职时间', expectedBefore, expectedAfter]);
 });
 
 it('部门新增详情对比保留有效的零值和布尔值', async () => {

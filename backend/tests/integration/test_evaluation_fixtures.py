@@ -139,6 +139,11 @@ def test_reset_clears_all_runtime_audit_identity_and_self_referencing_rows(evalu
         db.add(m.SyncJob(id='test-job', type='reconcile', requested_by='eval', status='failed', create_time=now, update_time=now))
         db.flush()
         db.add_all([
+            m.EmployeeDepartureSnapshot(
+                employee_id='eval_employee_primary', publication_id='test-publication',
+                detected_at=now, source='publication', job_id='test-job',
+                departments=[], job_title='合成职务', profile={},
+            ),
             m.SyncJobDetail(job_id='test-job', object_type='employee', object_id='eval_employee_primary', status='failed'),
             m.SyncStaging(job_id='test-job', object_type='employee', source_id='eval_employee_primary', normalized_data={}),
             m.ChangeLog(object_type='employee', object_id='eval_employee_primary', source='eval', job_id='test-job', committed_at=now),
@@ -183,7 +188,11 @@ def test_reset_clears_all_runtime_audit_identity_and_self_referencing_rows(evalu
             status_code=200, outcome='responded', started_at=now, finished_at=now))
         db.get(m.WorkerLease, 1).generation = 99
     with factory() as db:
-        assert all(db.scalar(select(func.count()).select_from(table)) > 0 for table in m.Base.metadata.tables.values())
+        empty_tables = [
+            table.name for table in m.Base.metadata.tables.values()
+            if db.scalar(select(func.count()).select_from(table)) == 0
+        ]
+        assert not empty_tables, f'清理前缺少测试数据的表：{empty_tables}'
     reset_test_database(factory.kw['bind'].url.render_as_string(hide_password=False))
     assert_reset_baseline(factory)
 

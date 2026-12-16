@@ -18,6 +18,7 @@ const record = {
   committed_at: '2026-11-27T01:00:00Z',
   changes: [
     { field: 'job_title', label: '职位', before: '专员', after: '主管' },
+    { field: 'join_time', label: '入职时间', before: '1793980800', after: null },
     { field: 'email', label: '电子邮箱', before: 'old@example.test', after: null },
     { field: 'avatar_url', before: null, after: 'https://example.test/' + 'a'.repeat(360) },
     { field: 'permission_role_id', before: 'role-old', after: 'role-new' },
@@ -87,6 +88,7 @@ it('支持行内部门差异和执行人头像', async () => {
   expect(detailTable.style.width).toBe('620px');
   expect([...detailTable.querySelectorAll('col')].map(col => col.style.width)).toEqual(['180px', '220px', '220px']);
   expect(screen.getByText('专员')).toBeTruthy();
+  expect(screen.getByText('入职时间').closest('tr')?.textContent).toBe('入职时间2026-11-07 00:00:00-');
   expect(screen.getByText('权限角色', { selector: 'td' })).toBeTruthy();
   expect(screen.getByText('店员')).toBeTruthy();
   expect(screen.getByText('店长')).toBeTruthy();
@@ -95,8 +97,9 @@ it('支持行内部门差异和执行人头像', async () => {
   expect(screen.queryByText('员工类型 ID')).toBeNull();
   expect(screen.queryByText('is_virtual_root')).toBeNull();
   expect(screen.getByText('员工类型', { selector: 'td' })).toBeTruthy();
-  expect(screen.getByAltText('变更后头像').getAttribute('src')).toBe(record.changes[2].after);
-  expect(screen.queryByText(record.changes[2].after as string)).toBeNull();
+  const avatar = record.changes.find(change => change.field === 'avatar_url')!.after as string;
+  expect(screen.getByAltText('变更后头像').getAttribute('src')).toBe(avatar);
+  expect(screen.queryByText(avatar)).toBeNull();
   expect(screen.getByText('部门', { selector: 'td' })).toBeTruthy();
   expect(screen.getByText('原门店')).toBeTruthy();
   expect(screen.getByText('其他门店')).toBeTruthy();
@@ -245,6 +248,17 @@ it('部门负责人使用成员头像和姓名，无法解析时显示原始 ID'
   expect(screen.getByAltText('部门负责人的头像')).toBeTruthy();
   expect(screen.getByText('unresolved-leader')).toBeTruthy();
   expect(screen.queryByText('leader')).toBeNull();
+});
+
+it('搜索框只提示名称和对象 ID，输入 #记录ID 仍精确查询', async () => {
+  const urls = setup();
+  const search = await screen.findByPlaceholderText('搜索名称、对象 ID');
+  fireEvent.change(search, { target: { value: '#123' } });
+  await waitFor(() => expect(urls.at(-1)).toContain('record_id=123'));
+  expect(urls.at(-1)).not.toContain('keyword=');
+  fireEvent.change(search, { target: { value: 'u1' } });
+  await waitFor(() => expect(urls.at(-1)).toContain('keyword=u1'));
+  expect(urls.at(-1)).not.toContain('record_id=');
 });
 
 it('记录链接回填 ID 并精确查询对应对象类型', async () => {

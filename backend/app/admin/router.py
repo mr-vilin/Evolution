@@ -131,6 +131,7 @@ def sync_job_progress(job_id: str, identity=Depends(get_admin_identity), runtime
 def list_sync_job_results(
         job_id: str, object_type: Literal['employee', 'department'] = 'employee',
         change_type: Literal['changed', 'unchanged', 'create', 'update', 'delete'] | None = None,
+        status: Literal['succeeded', 'failed', 'pending'] | None = None,
         keyword: str | None = Query(None, max_length=255), page: int = Query(1, ge=1),
         page_size: int = Query(20, ge=1, le=100), identity=Depends(get_admin_identity),
         runtime: Runtime = Depends(get_runtime)):
@@ -140,7 +141,7 @@ def list_sync_job_results(
         job = db.get(SyncJob, job_id)
         if job is None:
             raise HTTPException(404, {'code': 'SYNC_JOB_NOT_FOUND', 'message': '同步任务不存在'})
-        return job_result_page(db, job, object_type=object_type, change_type=change_type,
+        return job_result_page(db, job, object_type=object_type, change_type=change_type, status=status,
                                keyword=keyword, page=page, page_size=page_size)
 
 
@@ -339,7 +340,8 @@ def admin_employees(department_id: str | None = None, include_descendants: bool 
 
 @router.get("/employees/{employee_id}")
 def admin_employee(employee_id: str, identity=Depends(get_admin_identity), runtime: Runtime = Depends(get_runtime)):
-    data, meta = runtime.reads.get_employee(employee_id)
+    from app.directory.organization import OrganizationService
+    data, meta = OrganizationService(runtime.sessions, runtime.reads).employee(employee_id)
     if data is None:
         raise HTTPException(404, {"code": "EMPLOYEE_NOT_FOUND", "message": "员工不存在"})
     return {"data": data, "meta": meta}
@@ -510,16 +512,13 @@ def list_events(
             stmt = stmt.where(EventInbox.status == status)
         if isinstance(event_type, str) and event_type:
             stmt = stmt.where(EventInbox.event_type == event_type)
-        if isinstance(keyword, str) and keyword.strip():
-            prefix = keyword.strip()
-            stmt = stmt.where(or_(EventInbox.event_id.startswith(prefix, autoescape=True),
-                                  EventInbox.object_id.startswith(prefix, autoescape=True)))
         if received_after:
             stmt = stmt.where(EventInbox.received_at >= received_after.astimezone(timezone.utc).replace(tzinfo=None))
         if received_before:
             stmt = stmt.where(EventInbox.received_at <= received_before.astimezone(timezone.utc).replace(tzinfo=None))
+        object_name = func.coalesce(Employee.name, Department.name)
         summaries = stmt.add_columns(
-            func.coalesce(Employee.name, Department.name), Employee.avatar_url,
+            object_name, Employee.avatar_url,
         ).outerjoin(Employee, and_(
             EventInbox.event_type.startswith('contact.user.'),
             Employee.feishu_user_id == EventInbox.object_id,
@@ -527,10 +526,19 @@ def list_events(
             EventInbox.event_type.startswith('contact.department.'),
             Department.feishu_department_id == EventInbox.object_id,
         ))
+        term = keyword.strip() if isinstance(keyword, str) else ''
+        if term:
+            summaries = summaries.where(or_(
+                EventInbox.event_id.startswith(term, autoescape=True),
+                EventInbox.object_id.startswith(term, autoescape=True),
+                object_name.contains(term, autoescape=True),
+            ))
         if isinstance(page, int):
             if cursor:
                 raise HTTPException(422, {'code': 'VALIDATION_ERROR', 'message': '不能同时使用页码和游标'})
-            total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+            # 无关键词时，统计总数无需关联目录。
+            matches = (summaries if term else stmt).with_only_columns(EventInbox.event_id)
+            total = db.scalar(select(func.count()).select_from(matches.subquery()))
             order = (EventInbox.received_at.asc(), EventInbox.event_id.asc()) if sort == 'asc' else (EventInbox.received_at.desc(), EventInbox.event_id.desc())
             rows = db.execute(summaries.order_by(*order).offset((page - 1) * limit).limit(limit)).all() if total else []
             meta = {'total_count': total}
@@ -551,7 +559,7 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
         if row is None:
             raise HTTPException(404, {'code': 'EVENT_NOT_FOUND', 'message': '飞书事件不存在'})
         from app.feishu.event_history import event_detail
-        from app.admin.event_directory import event_directory
+        from app.admin.event_directory import event_directory, event_custom_labels
         detail = event_detail(row.payload)
         if '.user.' in row.event_type:
             body = row.payload.get('event') or row.payload
@@ -561,6 +569,8 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
                 detail = hide_mobile(detail)
         object_type = {'user': 'employee', 'department': 'department'}.get(row.event_type.split('.')[1]) if row.event_type.startswith('contact.') else None
         labels = field_labels(db, object_type) if object_type else {}
+        if object_type == 'employee':
+            labels = event_custom_labels(db, detail['payload'].get('event') or {}, labels)
         return {'data': {**_event_summary(row), **detail, **event_directory(db, row), 'field_labels': labels}, 'meta': {}}
 
 

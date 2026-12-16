@@ -12,6 +12,13 @@ export function SyncStatus({ value, result = false }: { value: string; result?: 
   const color = ['succeeded', 'create'].includes(value) ? token.colorSuccess : value === 'failed' || value === 'delete' ? token.colorError : ['running', 'update'].includes(value) ? token.colorInfo : value === 'completed_with_errors' ? token.colorWarning : token.colorTextSecondary;
   return <Tag variant="filled" color={color}>{label(result ? resultLabels : syncStatuses, value)}</Tag>;
 }
+export function formatJoinTime(value: unknown) {
+  const seconds = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  // 飞书以 Unix 秒存储，0 表示未填写。范围与采集端一致，避免把毫秒当成秒。
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds <= 0 || seconds > 253402271999) return '-';
+  return formatTableTime(new Date(seconds * 1000).toISOString());
+}
+
 export function formatTableTime(value?: string | null) {
   if (!value) return '-';
   const date = new Date(value);

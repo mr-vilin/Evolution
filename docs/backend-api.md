@@ -57,7 +57,8 @@
 - `POST /admin/api/sync/jobs`：`{"type":"full|subtree|reconcile","root_department_id":"..."}`，返回 202。相同活动范围返回原 `job_id` 且 `reused=true`。
 - `GET /admin/api/sync/jobs/{job_id}`：返回 `phase/status/attempt/error_code` 与 `progress={phase,departments_processed,employees_processed,departments_total,employees_total}`。未开始的计数和未知总量为 null；采集中的已处理数量来自真实候选记录，不能据此伪造百分比。阶段为 `scopes/departments/employees/collected/published/collection_failed`，后台持续持久更新。
 - `GET /admin/api/sync/jobs/{job_id}/progress` 返回基本信息、状态与进度。客户端用 `attempt`、`result_revision` 和任务结束状态判断何时更新表格。发布版本在结果批次提交时递增。
-- `GET /admin/api/sync/jobs/{job_id}/results` 使用管理员会话。支持 `object_type`（`employee` 或 `department`，默认 `employee`）、`change_type`（`changed|unchanged|create|update|delete`，省略为全部）和 `keyword`（按名称或对象 ID 包含匹配，最长 255 字符）。先筛选，再按明细 ID 顺序返回结果，仅由日志产生的对象按首条日志提交时间和 ID 追加。`page` 从 1 开始，`page_size` 默认 20、最大 100，超出末页时回到最后一页。`meta` 返回 `total`、`requested_page`、`page`、`page_size`、`object_counts`、`attempt`、`result_revision` 和 `status`。成员和部门总数覆盖本任务的完整结果。每行返回记录 ID 及 `has_raw_changes`。
+- `GET /admin/api/sync/jobs/{job_id}/results` 使用管理员会话。支持 `object_type`（`employee` 或 `department`，默认 `employee`）、`change_type`（`changed|unchanged|create|update|delete`，省略为全部）、`status`（对象处理结果，`succeeded|failed|pending`，省略为全部）和 `keyword`（按名称或对象 ID 包含匹配，最长 255 字符）。各条件取交集，待处理包括尚未成功或失败的明细。先筛选，再按明细 ID 顺序返回结果，仅由日志产生的对象按首条日志提交时间和 ID 追加。`page` 从 1 开始，`page_size` 默认 20、最大 100，超出末页时回到最后一页。`meta` 返回 `total`、`requested_page`、`page`、`page_size`、`object_counts`、`attempt`、`result_revision` 和 `status`。成员和部门总数覆盖本任务的完整结果。每行返回记录 ID 及 `has_raw_changes`。
+  - 成员的 `object_name` 依次取任务明细姓名、同一任务的历史变更姓名、员工档案姓名和对象 ID。关键词按返回的名称及对象 ID 匹配。查询不会回写历史明细。
 - `GET /admin/api/sync/jobs/{job_id}/results/raw` 接受 `object_type` 和 `object_id`，返回该任务及对象关联的原始变更数组，成员含部门归属记录，按提交时间和 ID 排序。服务端按当前手机号可读性处理历史值。上述三个查询在任务不存在时返回 `404 SYNC_JOB_NOT_FOUND`。
 - `POST /admin/api/sync/jobs/{job_id}/retry`：仅失败任务可重试，返回 202；其他状态或同范围已有活动任务返回 409。
 
@@ -65,7 +66,8 @@ worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、
 
 - `GET /admin/api/sync/events?status=&limit=&cursor=`：事件可见性接口，返回 `event_id/event_type/object_id/status/attempts/received_at/error_code`，不返回原始载荷。事件按 ID 稳定分页。管理端页码模式使用 page（从 1 开始）和 limit，支持 event_type、status、keyword（事件或对象 ID 前缀）、received_after、received_before（含时区）以及 sort=asc|desc（默认 desc），按接收时间和事件 ID 稳定排序，返回 meta.total_count。页码与 cursor 互斥。
 - 列表另支持 `object_type=employee|department` 和精确匹配的 `object_id`，总数按事件 ID 统计。
-- `GET /admin/api/sync/events/{event_id}` 需要管理员会话。版本 2 返回首次投递的脱敏正文、字段差异及处理方式。差异项省略的 before 或 after 表示该侧未提供，显式 null 和空数组按原类型返回。自定义字段按 ID 对齐。成员事件的 `department_change` 提供归属对比，`before` 和 `after` 各包含 `{id, name, primary}` 数组，主部门排在最前。名称取自当前本地部门目录，查不到时显示飞书部门 ID。没有可展示的归属变化时返回 `null`。原始 `orders` 和 `department_ids` 可从事件载荷读取。版本 1 展示旧收件箱摘要。不存在的事件返回 404 EVENT_NOT_FOUND。
+  - `keyword` 同时支持按「对象」列的当前成员姓名或部门名称做包含匹配。页码和游标模式均先筛选再分页，保留事件 ID 和对象 ID 前缀匹配。关键词去除首尾空白，`%` 和 `_` 按普通字符处理。
+- `GET /admin/api/sync/events/{event_id}` 需要管理员会话。版本 2 返回首次投递的脱敏正文、字段差异及处理方式。差异项省略的 before 或 after 表示该侧未提供，显式 null 和空数组按原类型返回。自定义字段按 ID 对齐。成员事件的 `field_labels` 通过 `custom_attrs.<字段 ID>` 返回事件两侧已配置的字段名称，优先使用对应 ID 的自定义标签，再按当前门店属性、权限角色映射解析。界面按两侧原始快照逐项展示，未映射时使用事件中的名称或字段 ID。成员事件的 `department_change` 提供归属对比，`before` 和 `after` 各包含 `{id, name, primary}` 数组，主部门排在最前。名称取自当前本地部门目录，查不到时显示飞书部门 ID。没有可展示的归属变化时返回 `null`。原始 `orders` 和 `department_ids` 可从事件载荷读取。版本 1 展示旧收件箱摘要。不存在的事件返回 404 EVENT_NOT_FOUND。
 - `POST /admin/api/sync/events/{event_id}/retry`：CSRF 保护；有对象 ID 的失败事件重新排队，返回 202 并事务审计；缺失对象 ID 或非失败状态返回 `409 EVENT_NOT_RETRYABLE`。字段缺失事件和待核实事件不会静默丢弃。
 - 已核实的姓名、职位、部门名称、负责人和完整关系可以在发布事务内直接更新。可识别的离职和部门删除沿用关系停用和会话撤销流程。员工建档需要从详情取得可读手机号，事件证据仅保存手机号脱敏标记。缺失信息、旧版事件、迟到或冲突触发详情核对。待核对对象保留已知资料，事件可重试。权限范围变化触发全量核对。
 - `processing.method` 区分 event（事件直更）、detail（详情回查）、reconcile（全量核对）。有实际更新时，`processing.committed_at` 记录本地生效时间。关联变更接口按实际发布返回结果，手机号、邮箱等值由服务端脱敏。worker 配置 `FEISHU_EVENT_DETAIL_FIELDS` 可按飞书字段名恢复详情回查，多个字段以逗号分隔，`*` 对全部事件生效。
@@ -177,6 +179,7 @@ worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、
 | GET | `/departments` | `department_id`、`name`、`path`（名称路径以 `/` 分隔）至多一种定位条件；无定位条件为分页列表。另支持公共部门列表的筛选和分页版本参数 |
 | GET | `/departments/{department_id}` | 按稳定 ID 读取 |
 | GET | `/employees` / `/employees/{employee_id}` | 列表支持与公共员工列表相同的筛选及分页版本参数 |
+| GET | `/organization/employees` 和 `/employees/{employee_id}` 的离职资料 | 仅管理员可读。明确离职且有记录时附加最近一次 `departure`，包含 `primary_department_id`、`departments`（id、name、path、is_root）、`job_title`、直属上级、成员类型、门店属性和权限角色的标识与名称、`source`（publication 同步快照或 history 历史还原）、`detected_at`（UTC 检测时间，非人事离职日期）。缺失字段为空，未记录时省略对象。当前关系、统计、公开 API 和 Agent 协议不变。 |
 | GET | `/stores` / `/stores/{store_id}` | 列表支持 `include_inactive` 及分页版本参数 |
 | GET | `/stores/{store_id}/employees` | `membership=all\|primary`、`include_inactive` 及分页版本参数 |
 | GET | `/change-logs` | `object_type/object_id/source/job_id/actor/action/committed_after/committed_before/limit/cursor/dataset_epoch/data_version`；仅安全业务审计，时间范围必须带时区 |

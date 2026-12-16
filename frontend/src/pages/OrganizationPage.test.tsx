@@ -8,6 +8,32 @@ const department = { id: 'a', parent_id: '0', name: '总部', path: ['组织', '
 const envelope = (data: unknown, meta = {}) => Response.json({ data, meta: { dataset_epoch: 'e', data_version: 1, next_cursor: null, ...meta } });
 beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => vi.unstubAllGlobals());
+it('离职成员用前置原标签展示快照，缺失时不借用当前资料，详情展示来源和检测时间', async () => {
+  const departed = { id: 'u', name: '离职成员', account_status: { is_resigned: true }, job_title: '现职务',
+    departments: [department], primary_department_id: 'a', leader_name: '当前上级', departure: { primary_department_id: 'c', job_title: '店长', leader_name: '离职前上级',
+      departments: [{ id: 'c', name: '长沙河西万象城店', path: ['组织', '湖南', '长沙河西万象城店'] }],
+      source: 'history', detected_at: '2026-12-15T20:10:00Z' } };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('/organization/departments')) return envelope([]);
+    if (url.includes('/organization/summary')) return envelope({ department_id: '0', resigned_count: 2, member_count: 0 });
+    if (url.includes('/organization/employees')) return envelope([departed, { ...departed, id: 'v', name: '无记录成员', departure: undefined }], { total_count: 2 });
+    if (url.includes('/employees/u')) return envelope(departed);
+    throw new Error(url);
+  });
+  render(<App><MemoryRouter><OrganizationPage /></MemoryRouter></App>);
+  const row = (await screen.findByText('离职成员')).closest('tr')!;
+  expect(row.textContent).toContain('原长沙河西万象城店');
+  expect(row.textContent).toContain('原店长');
+  expect(row.textContent).toContain('离职前上级');
+  expect(screen.queryByText('当前上级')).toBeNull();
+  expect(screen.getByText('无记录成员').closest('tr')!.textContent).not.toMatch(/原|现职务|总部/);
+  await userEvent.click(screen.getByText('离职成员'));
+  expect(await screen.findByText('离职前任职信息')).toBeTruthy();
+  expect(screen.getByText('历史变更记录')).toBeTruthy();
+  expect(screen.getByText('湖南 / 长沙河西万象城店')).toBeTruthy();
+  expect(screen.getByText(/04:10/)).toBeTruthy();
+  expect(screen.queryByText('现职务')).toBeNull();
+});
 it('在部门树和统计返回前保留表头，并只在成员查询成功后显示空态和人数', async () => {
   let finishTree!: (response: Response) => void;
   let finishSummary!: (response: Response) => void;

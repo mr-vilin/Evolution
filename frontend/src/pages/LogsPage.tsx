@@ -139,7 +139,7 @@ function LogsView({ objectType, objectId, eventId, recordId, initialView }: { ob
       <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新记录" onClick={resource.reload} /></Tooltip>
     </Space>
     <Space size={8} wrap>
-      {!objectId && <Input.Search allowClear placeholder="搜索名称、对象 ID 或 #记录ID" value={keyword}
+      {!objectId && <Input.Search allowClear placeholder="搜索名称、对象 ID" value={keyword}
         onChange={event => { setKeyword(event.target.value); changeFilters({ ...filters, keyword: event.target.value.trim() }); }} style={{ maxWidth: 240 }} />}
     </Space>
   </div>;

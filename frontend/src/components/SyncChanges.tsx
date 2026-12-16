@@ -1,6 +1,6 @@
 import { Table } from 'antd';
 import type { ChangeLog } from '../domain';
-import { formatTableTime } from './SyncPresentation';
+import { formatJoinTime, formatTableTime } from './SyncPresentation';
 
 const fields: Record<string, string> = {
   id: '对象 ID', feishu_user_id: '飞书用户 ID', open_id: '飞书开放 ID', feishu_department_id: '飞书部门 ID',
@@ -14,10 +14,10 @@ const fields: Record<string, string> = {
 };
 const values: Record<string, string> = { active: '有效', inactive: '失效', complete: '完整', pending_verification: '待核验', unknown: '未知', readable: '可读', not_collected: '未采集', unreadable: '不可读', resolved: '已解析', not_in_store: '不在门店', inconsistent: '不一致' };
 function show(value: unknown, field?: string): string {
+  if (field === 'join_time') return formatJoinTime(value);
   if (value === undefined) return '未记录';
   if (value === null || value === '') return '空';
   if (typeof value === 'boolean') return value ? '是' : '否';
-  if (field === 'join_time' && typeof value === 'number') return formatTableTime(new Date(value * 1000).toISOString());
   if (Array.isArray(value)) return value.length ? value.map(item => show(item)).join('；') : '无';
   if (typeof value === 'object') return Object.entries(value as Record<string, unknown>).map(([key, item]) => `${fields[key] ?? key}：${show(item, key)}`).join('；');
   return values[String(value)] ?? String(value);

@@ -5,6 +5,7 @@ from sqlalchemy import case, func, or_, select
 
 from app.persistence.models import ChangeLog, DatasetState, Department, Employee, EmployeeDepartment
 from app.persistence.read_service import SqlReadService
+from app.directory.departures import attach_departures
 from app.stores.domain import InvalidStoreChanges, StoreValidationError
 from app.stores.service import StoreAdminService
 
@@ -119,6 +120,13 @@ class OrganizationService:
             return self._details(db, list(keep.values()), include_inactive), {
                 **self.reads._meta(state), 'matched_ids': [row.id for row in matches]}
 
+    def employee(self, employee_id):
+        with self.sessions() as db, db.begin():
+            person, meta = self.reads.get_employee_in_session(db, employee_id)
+            if person:
+                attach_departures(db, [person])
+            return person, meta
+
     def employees(self, **filters):
         with self.sessions() as db, db.begin():
             state = self.reads._state(db)
@@ -149,7 +157,9 @@ class OrganizationService:
             limit = filters.get('limit', 20)
             rows = list(db.scalars(stmt.order_by(Employee.id).limit(limit + 1)))
             page, next_id = self.reads._page(rows, limit)
-            return [self.reads._employee(db, row) for row in page], {
+            people = [self.reads._employee(db, row) for row in page]
+            attach_departures(db, people)
+            return people, {
                 **self.reads._meta(state, self.reads._next_cursor(state, 'organization-employees', filters, next_id)),
                 'total_count': total, 'include_descendants': include_descendants,
                 'account_status_counts': account_counts,
