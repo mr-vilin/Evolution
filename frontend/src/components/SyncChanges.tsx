@@ -27,7 +27,9 @@ export function SyncChanges({ changes }: { changes: ChangeLog[] }) {
     const before = (log.before ?? {}) as Record<string, unknown>;
     const after = (log.after ?? {}) as Record<string, unknown>;
     const states = after.field_readability as Record<string, unknown> | undefined;
-    const label = (key: string) => key === 'email' && states?.enterprise_email ? fields.enterprise_email : fields[key] ?? key;
+    const previous = before.field_readability as Record<string, unknown> | undefined;
+    const emailLabel = before.email && !previous?.enterprise_email ? '工作邮箱 → 企业邮箱' : fields.enterprise_email;
+    const label = (key: string) => key === 'email' && states?.enterprise_email ? emailLabel : fields[key] ?? key;
     return [...new Set([...Object.keys(before), ...Object.keys(after)])]
       .filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
       .map(key => ({ key: `${log.id}:${key}`, field: `${log.object_type === 'membership' ? '部门关系 · ' : ''}${label(key)}`, before: show(before[key], key), after: show(after[key], key), log: log.id, time: log.committed_at }));

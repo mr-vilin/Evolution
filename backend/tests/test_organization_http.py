@@ -332,6 +332,9 @@ def test_member_limit_is_based_on_unfiltered_deduplicated_subtree(organization_c
     ({'enterprise_email': ' person@example.test '}, 'person@example.test', 'readable'),
     ({'enterprise_email': 12}, None, 'unreadable'), ({'enterprise_email': 'x' * 255}, None, 'unreadable'),
     ({'enterprise_email': 'bad address'}, None, 'unreadable'),
+    ({'enterprise_email': 'a..b@example.test'}, None, 'unreadable'),
+    ({'enterprise_email': 'a@bad_domain.test'}, None, 'unreadable'),
+    ({'enterprise_email': 'a.b+tag@sub.example.test'}, 'a.b+tag@sub.example.test', 'readable'),
 ])
 def test_email_collection_preserves_missing_empty_and_unreadable(raw, value, readability):
     from app.sync.collector import optional_user_facts

@@ -112,9 +112,18 @@ def enterprise_email_fact(raw):
     email = raw['enterprise_email']
     if isinstance(email, str):
         email = email.strip() or None
-    if email is not None and (not isinstance(email, str) or len(email) > 254
-                              or not re.fullmatch(r'[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+', email)):
+    if email is None:
+        return None, 'readable'
+    if not isinstance(email, str) or len(email) > 254:
         return None, 'unreadable'
+    local, _, domain = email.partition('@')
+    if not all(re.fullmatch(r"[\w!#$%&'*+/=?^`{|}~-]+", part) for part in local.split('.')):
+        return None, 'unreadable'
+    if '.' not in domain:
+        return None, 'unreadable'
+    for part in domain.split('.'):
+        if len(part) > 63 or part.startswith('-') or part.endswith('-') or not part.replace('-', '').isalnum():
+            return None, 'unreadable'
     return email, 'readable'
 
 
@@ -309,12 +318,11 @@ class Collector:
         return result
 
     def _user(self, result, identifier):
+        verified_detail = None
         try:
             raw=self.api.detail('user',identifier)
             if raw.get('user_id')!=identifier: raise RuntimeError('FEISHU_ID_MISMATCH')
-            email, state = enterprise_email_fact(raw)
-            if email is None:
-                result.unavailable_emails[identifier] = state
+            verified_detail = raw
             mobile = MobileState.from_detail(raw)
             if mobile in (MobileState.HIDDEN, MobileState.OMITTED):
                 result.unavailable_mobiles[identifier] = mobile.readability
@@ -322,6 +330,10 @@ class Collector:
                 result.detail_keys[('employee', identifier)] = set(raw)
             result.employees[identifier] = normalize_user(raw, self.custom_mappings, self.employee_type_options)
         except (RuntimeError, KeyError, TypeError) as exc:
+            if verified_detail is not None:
+                email, state = enterprise_email_fact(verified_detail)
+                if email is None:
+                    result.unavailable_emails[identifier] = state
             result.pending.append(("employee", identifier))
             result.pending_reasons[('employee', identifier)] = str(exc) if str(exc).startswith('FEISHU_') else 'FEISHU_REQUIRED_FIELD_INVALID'
 

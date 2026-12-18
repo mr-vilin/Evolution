@@ -196,11 +196,14 @@ def _present_changes(db, records, object_type):
         for change in record['changes'] + ([record['department_change']] if record['department_change'] else []):
             field = change['field']
             change['label'] = labels.get(field, field)
-            if field == 'email' and any(
-                'enterprise_email' in ((raw['after'] or {}).get('field_readability') or {})
-                for raw in record['raw_records']
-            ):
-                change['label'] = labels.get('enterprise_email', '企业邮箱')
+            if field == 'email':
+                for raw in record['raw_records']:
+                    before, after = raw['before'] or {}, raw['after'] or {}
+                    if 'enterprise_email' in (after.get('field_readability') or {}):
+                        label = labels.get('enterprise_email', '企业邮箱')
+                        legacy = before.get('email') and 'enterprise_email' not in (before.get('field_readability') or {})
+                        change['label'] = f'工作邮箱 → {label}' if legacy else label
+                        break
             for side in ('before', 'after'):
                 value = change[side]
                 if field == 'leader_user_id' and isinstance(value, str):

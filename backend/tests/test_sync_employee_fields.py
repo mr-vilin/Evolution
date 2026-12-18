@@ -71,6 +71,12 @@ def test_member_detail_hides_legacy_work_email_until_resynced(setup):
     assert person['email'] == 'new@example.test'
     assert person['field_readability']['email'] == 'readable'
     assert 'enterprise_email' not in person['field_readability']
+    from app.sync.change_records import organization_changes
+    with sessions() as db:
+        records = organization_changes(db, object_type='employee', object_id='u')['data']
+    change = next(item for record in records for item in record['changes'] if item['field'] == 'email')
+    assert change['label'] == '工作邮箱 → 企业邮箱'
+    assert (change['before'], change['after']) == ('legacy@example.test', 'new@example.test')
 
 
 def test_all_detail_fields_survive_initialization_scheduled_sync_and_event(setup):
