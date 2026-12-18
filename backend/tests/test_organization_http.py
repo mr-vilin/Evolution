@@ -293,7 +293,7 @@ def test_member_limit_is_based_on_unfiltered_deduplicated_subtree(organization_c
             identifier = f't{index:02}'
             db.add(Employee(id=identifier, feishu_user_id=identifier, name=f'成员{index}',
                             job_title='工程师', email='person@example.test', employee_type_name='正式员工',
-                            field_readability={'email': 'readable'}))
+                            field_readability={'enterprise_email': 'readable'}))
             db.flush()
             db.add(EmployeeDepartment(employee_id=identifier, department_id='c', is_active=True))
             if index == 0:
@@ -327,12 +327,14 @@ def test_member_limit_is_based_on_unfiltered_deduplicated_subtree(organization_c
 
 
 @pytest.mark.parametrize(('raw', 'value', 'readability'), [
-    ({}, None, 'not_collected'), ({'email': ''}, '', 'readable'),
-    ({'email': ' person@example.test '}, 'person@example.test', 'readable'),
-    ({'email': 12}, None, 'unreadable'), ({'email': 'x' * 255}, None, 'unreadable'),
+    ({}, None, 'not_collected'), ({'email': 'old@example.test'}, None, 'not_collected'),
+    ({'enterprise_email': '  '}, None, 'readable'), ({'enterprise_email': None}, None, 'readable'),
+    ({'enterprise_email': ' person@example.test '}, 'person@example.test', 'readable'),
+    ({'enterprise_email': 12}, None, 'unreadable'), ({'enterprise_email': 'x' * 255}, None, 'unreadable'),
+    ({'enterprise_email': 'bad address'}, None, 'unreadable'),
 ])
 def test_email_collection_preserves_missing_empty_and_unreadable(raw, value, readability):
     from app.sync.collector import optional_user_facts
     facts = optional_user_facts(raw)
     assert facts['email'] == value
-    assert facts['field_readability']['email'] == readability
+    assert facts['field_readability']['enterprise_email'] == readability

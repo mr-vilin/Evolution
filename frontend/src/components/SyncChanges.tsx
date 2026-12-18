@@ -4,7 +4,7 @@ import { formatJoinTime, formatTableTime } from './SyncPresentation';
 
 const fields: Record<string, string> = {
   id: '对象 ID', feishu_user_id: '飞书用户 ID', open_id: '飞书开放 ID', feishu_department_id: '飞书部门 ID',
-  name: '名称', employee_no: '工号', mobile: '手机号', email: '邮箱', avatar_url: '头像', join_time: '入职时间',
+  name: '名称', employee_no: '工号', mobile: '手机号', email: '邮箱', enterprise_email: '企业邮箱', avatar_url: '头像', join_time: '入职时间',
   status: '状态', sync_quality: '同步质量', parent_id: '上级部门', primary_department_id: '主部门', department_ids: '所属部门',
   leader_user_id: '直属上级', job_title: '职务', employee_type_id: '成员类型 ID', employee_type_name: '成员类型',
   permission_role_id: '权限角色 ID', permission_role_name: '权限角色', store_attribute_id: '门店属性 ID', store_attribute_name: '门店属性',
@@ -26,9 +26,11 @@ export function SyncChanges({ changes }: { changes: ChangeLog[] }) {
   const rows = changes.flatMap(log => {
     const before = (log.before ?? {}) as Record<string, unknown>;
     const after = (log.after ?? {}) as Record<string, unknown>;
+    const states = after.field_readability as Record<string, unknown> | undefined;
+    const label = (key: string) => key === 'email' && states?.enterprise_email ? fields.enterprise_email : fields[key] ?? key;
     return [...new Set([...Object.keys(before), ...Object.keys(after)])]
       .filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
-      .map(key => ({ key: `${log.id}:${key}`, field: `${log.object_type === 'membership' ? '部门关系 · ' : ''}${fields[key] ?? key}`, before: show(before[key], key), after: show(after[key], key), log: log.id, time: log.committed_at }));
+      .map(key => ({ key: `${log.id}:${key}`, field: `${log.object_type === 'membership' ? '部门关系 · ' : ''}${label(key)}`, before: show(before[key], key), after: show(after[key], key), log: log.id, time: log.committed_at }));
   });
   return <Table size="small" rowKey="key" dataSource={rows} pagination={false} scroll={{ x: 640 }} columns={[
     { key: 'field', title: '变更字段', dataIndex: 'field', fixed: 'left', width: 140 }, { key: 'before', title: '变更前', dataIndex: 'before' }, { key: 'after', title: '变更后', dataIndex: 'after' },

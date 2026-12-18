@@ -27,7 +27,7 @@ function EmployeeDetail({ employee }: { employee: Employee }) {
     <Descriptions column={1} colon={false} styles={{ label: { width: 96 }, content: { minWidth: 0, overflowWrap: 'anywhere' } }} items={[
       { key: 'id', label: '用户ID', children: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><EmployeeValue value={employee.user_id} /><CopyUserId employee={employee} /></span> },
       { key: 'mobile', label: '手机号码', children: <EmployeeMobile value={contactLabel(employee, 'mobile')} /> },
-      { key: 'email', label: '邮箱', children: <EmployeeValue value={contactLabel(employee, 'email')} /> },
+      { key: 'email', label: '企业邮箱', children: <EmployeeValue value={contactLabel(employee, 'email')} /> },
       ...(former ? [
         { key: 'joined', label: '入职日期', children: <EmployeeValue value={contactLabel(employee, 'join_time')} /> },
         { key: 'former', children: <Typography.Title level={5}>离职前任职信息</Typography.Title> },

@@ -21,6 +21,7 @@ class Candidate:
     pending_reasons: dict = field(default_factory=dict)
     detail_keys: dict | None = None
     unavailable_mobiles: dict[str, str] = field(default_factory=dict)
+    unavailable_emails: dict[str, str] = field(default_factory=dict)
 
 
 def _custom_value(raw, field_id, allow_text=False):
@@ -105,6 +106,18 @@ class MobileState(Enum):
         return cls.INVALID
 
 
+def enterprise_email_fact(raw):
+    if 'enterprise_email' not in raw:
+        return None, 'not_collected'
+    email = raw['enterprise_email']
+    if isinstance(email, str):
+        email = email.strip() or None
+    if email is not None and (not isinstance(email, str) or len(email) > 254
+                              or not re.fullmatch(r'[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+', email)):
+        return None, 'unreadable'
+    return email, 'readable'
+
+
 def optional_user_facts(raw, mobile_state=None):
     """保留原始字段的缺省、可读空值和不可读，不从 SDK 类型推定权限。"""
     status = raw.get('status') if isinstance(raw.get('status'), dict) else {}
@@ -116,14 +129,8 @@ def optional_user_facts(raw, mobile_state=None):
     mobile_state = mobile_state or MobileState.from_detail(raw)
     readability['mobile'] = mobile_state.readability
     facts['mobile'] = raw['mobile'].strip() if mobile_state is MobileState.READABLE else None
-    email = raw.get('email')
-    if 'email' not in raw:
-        readability['email'] = 'not_collected'
-    elif email is not None and (not isinstance(email, str) or len(email) > 254):
-        readability['email'] = 'unreadable'
-    else:
-        readability['email'] = 'readable'
-    facts['email'] = email.strip() if isinstance(email, str) and readability['email'] == 'readable' else None
+    # 用来源字段名记录可读性，旧批次只有 email，不能视为已采集企业邮箱。
+    facts['email'], readability['enterprise_email'] = enterprise_email_fact(raw)
     avatar = raw.get('avatar')
     avatar_url = None
     if isinstance(avatar, dict):
@@ -305,6 +312,9 @@ class Collector:
         try:
             raw=self.api.detail('user',identifier)
             if raw.get('user_id')!=identifier: raise RuntimeError('FEISHU_ID_MISMATCH')
+            email, state = enterprise_email_fact(raw)
+            if email is None:
+                result.unavailable_emails[identifier] = state
             mobile = MobileState.from_detail(raw)
             if mobile in (MobileState.HIDDEN, MobileState.OMITTED):
                 result.unavailable_mobiles[identifier] = mobile.readability

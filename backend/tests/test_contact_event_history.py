@@ -193,6 +193,43 @@ def test_relation_event_and_departure_preserve_profile(sessions, hide_mobile):
         assert not db.get(EmployeeDepartment, ('u', 'b')).is_active
 
 
+@pytest.mark.parametrize(('response', 'expected', 'state'), [
+    ({'enterprise_email': 'new@example.test'}, 'new@example.test', 'readable'),
+    ({'enterprise_email': ''}, None, 'readable'),
+    ({}, None, 'not_collected'),
+    ({'enterprise_email': 12}, None, 'unreadable'),
+    ({'name': None}, None, 'not_collected'),
+    (None, 'old@example.test', 'readable'),
+])
+def test_enterprise_email_event_uses_member_detail_and_never_falls_back(sessions, response, expected, state):
+    from unittest.mock import Mock
+    from app.persistence.models import Employee
+    from app.persistence.read_service import SqlReadService
+    from app.sync.collector import Collector
+
+    with sessions.begin() as db:
+        db.add(Employee(id='u', feishu_user_id='u', name='成员', email='old@example.test',
+                        field_readability={'enterprise_email': 'readable'}, sync_quality='complete'))
+    api = Mock()
+    if response is None:
+        api.detail.side_effect = RuntimeError('FEISHU_DETAIL_MISSING')
+    else:
+        api.detail.return_value = {'user_id': 'u', 'name': '成员', 'email': 'work@example.test',
+                                   'status': {'is_resigned': False, 'is_activated': False},
+                                   'department_ids': [], **response}
+    deliver(sessions, 'mail', {'enterprise_email': 'old@example.test'},
+            {'user_id': 'u', 'enterprise_email': 'event@example.test'}, 1000, kind='user')
+    assert worker_for(sessions, Collector(api, False)).step()
+    person, _ = SqlReadService(sessions, 's' * 32).get_employee('u')
+    assert (person['email'], person['field_readability']['email']) == (expected, state)
+    if expected == 'new@example.test':
+        from app.sync.change_records import organization_changes
+        assert detail(sessions, 'mail')['field_labels']['enterprise_email'] == '企业邮箱'
+        with sessions() as db:
+            records = organization_changes(db, object_type='employee', event_id='mail')['data']
+        assert next(item for item in records[0]['changes'] if item['field'] == 'email')['label'] == '企业邮箱'
+
+
 @pytest.mark.parametrize('bad_field', [None, 'department_ids', 'name'])
 def test_detail_revokes_mobile_even_if_other_employee_facts_are_deferred(sessions, bad_field):
     from app.persistence.models import Employee, PendingFact

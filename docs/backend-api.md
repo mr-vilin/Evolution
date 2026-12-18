@@ -45,6 +45,21 @@
 
 员工的 `primary_store_status`：`resolved`、`not_in_store`、`unknown`、`inconsistent`、`inactive`。数组顺序不表达主归属。
 
+### 成员企业邮箱
+
+成员列表和详情继续返回 `email` 和 `field_readability.email`。初始化、手动全量、定时核对与事件回查只从飞书用户详情的 `enterprise_email` 取值。企业邮箱可缺省，工作邮箱 `email` 不参与补值。
+
+| 飞书详情结果 | 接口 email | field_readability.email |
+| --- | --- | --- |
+| 有效地址 | 去除首尾空白的地址，最多 254 字符 | readable |
+| 空字符串、全空白或 null | null | readable |
+| 省略该字段 | null | not_collected |
+| 类型、长度或格式异常 | null | unreadable |
+
+详情请求失败时保留上次成功同步的结果。手机号和其他资料仍按各自规则处理。数据库沿用 `employee.email`，内部以 `field_readability.enterprise_email` 标识新来源。只有旧标记的记录在重新采集前返回 null 和 not_collected。历史变更不重写，企业邮箱的新变更使用 `enterprise_email` 对应的显示名称。
+
+升级前确认企业已启用飞书邮箱，并用应用身份抽查已配置企业邮箱的成员。核对[用户详情](https://open.feishu.cn/document/server-docs/contact-v3/user/get)和[员工信息变更事件](https://open.feishu.cn/document/server-docs/contact-v3/user/events/updated)各自的字段权限与通讯录范围。升级后执行一次全量同步，核对有值、可读空值、未采集、不可读和请求失败的数量。字段省略无法单独证明未填写或权限不足。
+
 ## 管理端
 
 ### 初始化向导
