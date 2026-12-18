@@ -94,7 +94,7 @@ def preserve_detail_fields(db, event, candidate):
         if row and model is Employee:
             readability = dict(data.get('field_readability') or {})
             for field, value in readability.items():
-                if field != 'mobile' and value != 'readable':
+                if field not in ('mobile', 'enterprise_email') and value != 'readable':
                     data[field] = getattr(row, field)
                     readability[field] = (row.field_readability or {}).get(field, value)
             data['field_readability'] = readability

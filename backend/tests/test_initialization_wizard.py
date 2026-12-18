@@ -458,7 +458,7 @@ def test_field_requirements_cover_all_checked_fields_before_preflight(setup):
 
 def test_optional_contact_facts_report_unknown_without_claiming_read_permissions(setup):
     _, service, api, _ = setup
-    api.users['u']['email'] = ''
+    api.users['u']['enterprise_email'] = ''
     api.users['u']['status']['is_activated'] = False
     for step in (1, 2, 3):
         service.run_check(step, 'admin:ou')
@@ -466,6 +466,7 @@ def test_optional_contact_facts_report_unknown_without_claiming_read_permissions
     items = {item['field']: item for item in status['checks'][3]['items'] if item.get('object_id') == 'u'}
     assert items['mobile']['status'] == 'passed'
     assert items['email']['readability'] == 'readable'
+    assert items['email']['title'] == '企业邮箱'
     assert items['is_activated']['readability'] == 'readable'
     assert items['is_unjoin']['readability'] == 'not_collected'
     assert '未知' in items['is_unjoin']['message']

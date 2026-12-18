@@ -51,11 +51,40 @@ def test_preflight_reports_avatar_and_join_date_even_when_omitted():
         assert by_field[key]['readability'] == 'not_collected'
 
 
+def test_member_detail_hides_legacy_work_email_until_resynced(setup):
+    sessions, service, api, _ = setup
+    ready(service)
+    service.start('admin:ou')
+    worker = worker_for(setup)
+    assert worker.step()
+    with sessions.begin() as db:
+        row = db.get(Employee, 'u')
+        row.email = 'legacy@example.test'
+        row.field_readability = {'email': 'readable', 'mobile': 'readable'}
+    reads = SqlReadService(sessions, 's' * 32)
+    person, _ = reads.get_employee('u')
+    assert person['email'] is None
+    assert person['field_readability']['email'] == 'not_collected'
+    api.users['u']['enterprise_email'] = 'new@example.test'
+    Publisher(sessions).publish(Collector(api, custom_mappings=MAPPINGS).collect())
+    person, _ = reads.get_employee('u')
+    assert person['email'] == 'new@example.test'
+    assert person['field_readability']['email'] == 'readable'
+    assert 'enterprise_email' not in person['field_readability']
+    from app.sync.change_records import organization_changes
+    with sessions() as db:
+        records = organization_changes(db, object_type='employee', object_id='u')['data']
+    change = next(item for record in records for item in record['changes'] if item['field'] == 'email')
+    assert change['label'] == '工作邮箱 → 企业邮箱'
+    assert (change['before'], change['after']) == ('legacy@example.test', 'new@example.test')
+
+
 def test_all_detail_fields_survive_initialization_scheduled_sync_and_event(setup):
     sessions, service, api, _ = setup
     api.users['u'].update(
         open_id='ou_u', employee_no='E001', mobile='+8613800000000',
-        email='person@example.test', job_title='工程师', leader_user_id='v',
+        email='work@example.test', enterprise_email='person@example.test',
+        job_title='工程师', leader_user_id='v',
         avatar={'avatar_240': 'https://example.test/avatar.png'}, join_time=1786032000,
     )
     api.users['u']['custom_attrs'][1]['value'] = {'option_id': 'manager', 'option_value': '店长'}

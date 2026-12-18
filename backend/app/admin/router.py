@@ -570,6 +570,7 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
         object_type = {'user': 'employee', 'department': 'department'}.get(row.event_type.split('.')[1]) if row.event_type.startswith('contact.') else None
         labels = field_labels(db, object_type) if object_type else {}
         if object_type == 'employee':
+            labels.setdefault('enterprise_email', '企业邮箱')
             labels = event_custom_labels(db, detail['payload'].get('event') or {}, labels)
         return {'data': {**_event_summary(row), **detail, **event_directory(db, row), 'field_labels': labels}, 'meta': {}}
 

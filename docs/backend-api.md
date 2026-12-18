@@ -45,6 +45,21 @@
 
 员工的 `primary_store_status`：`resolved`、`not_in_store`、`unknown`、`inconsistent`、`inactive`。数组顺序不表达主归属。
 
+### 成员企业邮箱
+
+成员列表和详情继续返回 `email` 和 `field_readability.email`。初始化、手动全量、定时核对与事件回查只从飞书用户详情的 `enterprise_email` 取值。企业邮箱可缺省，工作邮箱 `email` 不参与补值。
+
+| 飞书详情结果 | 接口 email | field_readability.email |
+| --- | --- | --- |
+| 有效地址 | 去除首尾空白的地址，最多 254 字符 | readable |
+| 空字符串、全空白或 null | null | readable |
+| 省略该字段 | null | not_collected |
+| 类型、长度或格式异常 | null | unreadable |
+
+详情请求失败时保留上次成功同步的结果。手机号和其他资料仍按各自规则处理。数据库沿用 `employee.email`，内部以 `field_readability.enterprise_email` 标识新来源。只有旧标记的记录在重新采集前返回 null 和 not_collected。历史变更不重写，企业邮箱的新变更使用 `enterprise_email` 对应的显示名称。
+
+升级前确认企业已启用飞书邮箱，并用应用身份抽查已配置企业邮箱的成员。核对[用户详情](https://open.feishu.cn/document/server-docs/contact-v3/user/get)和[员工信息变更事件](https://open.feishu.cn/document/server-docs/contact-v3/user/events/updated)各自的字段权限与通讯录范围。升级后执行一次全量同步，核对有值、可读空值、未采集、不可读和请求失败的数量。字段省略无法单独证明未填写或权限不足。
+
 ## 管理端
 
 ### 初始化向导
@@ -70,7 +85,7 @@ worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、
 - `GET /admin/api/sync/events/{event_id}` 需要管理员会话。版本 2 返回首次投递的脱敏正文、字段差异及处理方式。差异项省略的 before 或 after 表示该侧未提供，显式 null 和空数组按原类型返回。自定义字段按 ID 对齐。成员事件的 `field_labels` 通过 `custom_attrs.<字段 ID>` 返回事件两侧已配置的字段名称，优先使用对应 ID 的自定义标签，再按当前门店属性、权限角色映射解析。界面按两侧原始快照逐项展示，未映射时使用事件中的名称或字段 ID。成员事件的 `department_change` 提供归属对比，`before` 和 `after` 各包含 `{id, name, primary}` 数组，主部门排在最前。名称取自当前本地部门目录，查不到时显示飞书部门 ID。没有可展示的归属变化时返回 `null`。原始 `orders` 和 `department_ids` 可从事件载荷读取。版本 1 展示旧收件箱摘要。不存在的事件返回 404 EVENT_NOT_FOUND。
 - `POST /admin/api/sync/events/{event_id}/retry`：CSRF 保护；有对象 ID 的失败事件重新排队，返回 202 并事务审计；缺失对象 ID 或非失败状态返回 `409 EVENT_NOT_RETRYABLE`。字段缺失事件和待核实事件不会静默丢弃。
 - 已核实的姓名、职位、部门名称、负责人和完整关系可以在发布事务内直接更新。可识别的离职和部门删除沿用关系停用和会话撤销流程。员工建档需要从详情取得可读手机号，事件证据仅保存手机号脱敏标记。缺失信息、旧版事件、迟到或冲突触发详情核对。待核对对象保留已知资料，事件可重试。权限范围变化触发全量核对。
-- `processing.method` 区分 event（事件直更）、detail（详情回查）、reconcile（全量核对）。有实际更新时，`processing.committed_at` 记录本地生效时间。关联变更接口按实际发布返回结果，手机号、邮箱等值由服务端脱敏。worker 配置 `FEISHU_EVENT_DETAIL_FIELDS` 可按飞书字段名恢复详情回查，多个字段以逗号分隔，`*` 对全部事件生效。
+- `processing.method` 区分 event（事件直更）、detail（详情回查）、reconcile（全量核对）。有实际更新时，`processing.committed_at` 记录本地生效时间。管理端关联变更展示已记录的原值，手机号受当前可读性限制。历史邮箱按原记录展示，首次替换旧工作邮箱时标注「工作邮箱 → 企业邮箱」。worker 配置 `FEISHU_EVENT_DETAIL_FIELDS` 可按飞书字段名恢复详情回查，多个字段以逗号分隔，`*` 对全部事件生效。
 
 ### 连接与每日核对
 

@@ -126,6 +126,23 @@ class Publisher:
                             'id': key, 'mobile': None,
                             'field_readability': {**(row.field_readability or {}), 'mobile': readability},
                         }, 'employee', job_id, now)
+            # 仅在可信详情明确为空、缺失或不可读时清除待核实成员的旧邮箱。请求失败不处理。
+            unavailable_emails = dict(candidate.unavailable_emails)
+            for key in collected_employees.keys() - candidate.employees.keys():
+                facts = collected_employees[key]
+                if facts.get('email') is None and 'enterprise_email' in (facts.get('field_readability') or {}):
+                    unavailable_emails[key] = facts['field_readability']['enterprise_email']
+            for key in unavailable_emails.keys() - candidate.employees.keys():
+                row = db.get(Employee, key)
+                if row is None:
+                    continue
+                readability = dict(row.field_readability or {})
+                readability.pop('email', None)
+                readability['enterprise_email'] = unavailable_emails[key]
+                if row.email is not None or row.field_readability != readability:
+                    changes += self._upsert(db, Employee, {
+                        'id': key, 'email': None, 'field_readability': readability,
+                    }, 'employee', job_id, now)
             remaining = dict(candidate.departments)
             while remaining:
                 ready = sorted(key for key, value in remaining.items() if not value['parent_id'] or value['parent_id'] not in remaining)

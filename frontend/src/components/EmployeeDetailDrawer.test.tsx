@@ -26,6 +26,8 @@ it('抽屉展示真实ID、上级头像和入职日期，部门超过5个可展�
   render(<App><EmployeeDetailDrawer employeeId="internal" onClose={() => {}} /></App>);
   const drawer = await screen.findByRole('dialog');
   await within(drawer).findByText('feishu-user');
+  expect(within(drawer).getByText('企业邮箱')).toBeTruthy();
+  expect(within(drawer).getByText('test@example.test')).toBeTruthy();
   expect(within(drawer).getByText('2026-11-07')).toBeTruthy();
   expect(within(drawer).getByAltText('测试上级的头像').getAttribute('src')).toBe(employee.leader_avatar_url);
   expect(within(drawer).getByText('营运中心 / 部门0')).toBeTruthy();
