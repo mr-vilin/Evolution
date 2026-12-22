@@ -4,19 +4,18 @@ from datetime import datetime, time as time_type, timedelta, timezone
 import logging
 import signal
 from threading import Event
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import exists, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.dependencies import get_runtime
-from app.persistence.models import DatasetState, WechatMiniProgram, WechatShippingAttempt, WechatShippingRun
+from app.persistence.models import DatasetState, SystemSetting, WechatMiniProgram, WechatShippingAttempt, WechatShippingRun
 
 from .client import WechatError, client_for, utcnow
+from .notifications import BEIJING, WEBHOOK_KEY, deliver_notifications, due_notifications
 
 log = logging.getLogger("evolution.wechat.shipping")
-BEIJING = ZoneInfo("Asia/Shanghai")
 
 
 @contextmanager
@@ -108,6 +107,18 @@ class ShippingWorker:
                         self._run_app(transaction, appid, business_date, stop)
             except Exception as exc:
                 log.error("wechat.shipping_storage_error appid=%s error_type=%s", appid, type(exc).__name__)
+
+        with self.sessions() as db:
+            pending = due_notifications(db, self.now())
+        for appid in pending:
+            if stop is not None and stop.is_set():
+                return
+            try:
+                with exclusive_run(self.sessions, appid) as transaction:
+                    if transaction is not None:
+                        deliver_notifications(transaction, self.settings, appid, self.now())
+            except Exception as exc:
+                log.error("wechat.notification_worker_error appid=%s error_type=%s", appid, type(exc).__name__)
 
     def _run_app(self, transaction, appid, day, stop):
         with transaction() as db:
@@ -237,6 +248,8 @@ class ShippingWorker:
                 run.status = "succeeded"
             run.finished_at = self.now()
             run.error_code = error
+            if run.status != "interrupted" and db.get(SystemSetting, WEBHOOK_KEY):
+                run.notify_at = run.finished_at
         log.info("wechat.shipping_finished request_id=shipping:%s:%s appid=%s date=%s status=%s processed=%s succeeded=%s failed=%s unconfirmed=%s",
                  run.appid, run.business_date, run.appid, run.business_date, run.status,
                  run.processed, run.succeeded, run.failed, run.unconfirmed)

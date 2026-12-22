@@ -31,9 +31,19 @@
 
 ### 小程序设置
 
-每张小程序卡片的「设置」包含「基础设置」和「订单设置」。基础设置可修改名称和 access_token 获取方式。取令牌地址默认显示 HTTPS 域名和脱敏的路径末尾。已配置的 Bearer Token 默认显示首尾各四位，长度不超过八位时显示四个星号。未配置时折叠输入框，可点击「配置 Bearer Token」展开。
+「设置」和「添加小程序」弹窗分为「基础设置」「订单设置」「余量通知」三个标签页。弹窗高度受可用视口限制，内容独立滚动。切换标签保留输入，统一提交，校验失败时定位到错误字段所在页。基础设置可修改名称和 access_token 获取方式。取令牌地址默认显示 HTTPS 域名和脱敏的路径末尾。已配置的 Bearer Token 默认显示首尾各四位，长度不超过八位时显示四个星号。未配置时折叠输入框，可点击「配置 Bearer Token」展开。
 
 管理员通过 `GET /admin/api/wechat/miniprograms/{appid}/settings` 读取设置和凭据遮盖值，通过带 CSRF 令牌的 `PATCH` 提交变更。省略的字段保留现有值。Bearer Token 传 `null` 时移除。取令牌地址换域名或端口时，已配置的 Bearer Token 需要重新填写或移除。新凭据通过连接校验后，名称、凭据与订单设置一起保存。接口和变更日志均只保留必要的配置状态。
+
+### 消息通知
+
+「组件用量」工具栏提供「通知总配置」。管理员通过 `GET /admin/api/wechat/miniprograms/notification-webhook` 读取 `configured` 和 `signature_enabled`，通过带 CSRF 的 `PUT` 提交 `url` 和可选 `signing_secret`。省略 `url` 可单独启用、更换或关闭签名，密钥传 `null` 时关闭签名，地址传 `null` 时清除整套配置。已开启签名时更换地址须同时提交新密钥或明确关闭签名。共用地址和密钥加密存储，接口和审计仅记录配置状态。
+
+每次投递重新生成签名。飞书及兼容接口接收正文中的秒级 `timestamp` 与 `sign`，钉钉接收查询参数中的毫秒级 `timestamp` 与 `sign`。企业微信使用 URL 中的 `key`。原有仅配置地址的机器人默认关闭签名。
+
+小程序登记及设置接口接受 `notifications.quick` 和 `notifications.real_time` 两个独立阈值，单位为次。省略组件时保留原值，显式传 `null` 时关闭对应提醒。`notifications.time` 为两个组件共用的北京时间（24 小时制 `HH:mm`），默认 `10:00`，PATCH 省略时保留。每天到点检查，严格低于阈值的组件当日各提醒一次，持续低位次日继续提醒。发货汇总跟随自动上报任务，以微信确认的订单数为准。配置步骤及重试规则见[通知验收说明](../../deploy/migrations/0038-wechat-notifications.md)。
+
+沿用微信 worker 的小程序互斥锁。`quota_alerts` 保存通知时间和各组件最近一轮的日期、尝试输入与结果，旧数据未设置时间时使用默认值。`quota_check_at` 保存下一检查点的 UTC 时间。当天错过执行时，worker 恢复后检查当前业务日，跳过往日。幂等键按小程序、组件、北京时间日期生成。
 
 ### 订单发货选项
 

@@ -51,6 +51,33 @@ def test_wechat_downgrade_preflights_data_before_altering_schema(migration_datab
     assert check_schema(engine)['errors'] == []
 
 
+def test_wechat_notification_migration_preserves_existing_program_and_guards_config(migration_database):
+    engine, config = migration_database
+    previous = '0037_employee_departure'
+    command.upgrade(config, previous)
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO wechat_miniprogram (appid, name, token_mode, credential_ciphertext, schedule_updated_at) "
+            "VALUES ('wx1234567890abcdef', '已有小程序', 'secret', 'fixture', UTC_TIMESTAMP())"
+        ))
+    before = schema_snapshot(engine)
+    command.upgrade(config, 'head')
+    assert check_schema(engine)['errors'] == []
+    with engine.begin() as connection:
+        row = connection.execute(text(
+            "SELECT quick_threshold, real_time_threshold, quota_alerts, quota_check_at FROM wechat_miniprogram"
+        )).one()
+        assert tuple(row) == (None, None, None, None)
+        connection.execute(text("UPDATE wechat_miniprogram SET quick_threshold=10 WHERE appid='wx1234567890abcdef'"))
+    with pytest.raises(RuntimeError, match='WECHAT_NOTIFICATION_SETTINGS_IN_USE'):
+        command.downgrade(config, previous)
+    assert database_ready(engine)['schema'] == 'ready'
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE wechat_miniprogram SET quick_threshold=NULL WHERE appid='wx1234567890abcdef'"))
+    command.downgrade(config, previous)
+    assert schema_snapshot(engine) == before
+
+
 @pytest.mark.parametrize('checkpoint', ['ADD COLUMN token_digest', 'MODIFY token_digest', 'CREATE UNIQUE INDEX'])
 def test_mysql_session_migration_retry_revokes_old_tokens(migration_database, checkpoint):
     from datetime import datetime

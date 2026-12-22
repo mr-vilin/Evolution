@@ -13,9 +13,10 @@ from sqlalchemy import select
 from app.config import Settings, get_settings
 from app.dependencies import get_admin_identity, get_runtime
 from app.main import app
-from app.persistence.models import ChangeLog
+from app.persistence.models import ChangeLog, SystemSetting, WechatMiniProgram
 from app.wechat import client as upstream
 from app.wechat.worker import BEIJING, ShippingWorker
+from app.wechat.notifications import INTERVAL, WEBHOOK_KEY, send_message
 
 BASE = "/admin/api/wechat/miniprograms"
 APPID = "wxbdb25e171b178bb0"
@@ -245,3 +246,239 @@ def test_worker_recovery_rechecks_the_interrupted_submission_without_sending_it_
     assert len(records) == 1 and records[0]["status"] == "partial"
     assert records[0]["succeeded"] >= 1 and records[0]["unconfirmed"] >= 0
     assert wx.uploaded.count("accepted") == 1
+
+
+def test_daily_quota_notifications_retry_and_deduplicate_by_beijing_date(scenario, monkeypatch):
+    api, wx, sessions, settings = scenario
+    now = datetime(2026, 12, 22, 1, 30)  # 北京时间 09:30
+    monkeypatch.setattr("app.wechat.router.utcnow", lambda: now)
+    path = BASE + "/notification-webhook"
+    url = "https://open.feishu.cn/hook/test-secret-url"
+    form = {"appid": APPID, "name": "测试门店", "credential": {"mode": "secret", "app_secret": "test-secret"},
+            "notifications": {"quick": 10, "real_time": 1}}
+    assert api.post(BASE, headers=WRITE, json=form).status_code == 201
+    assert api.post(BASE, headers=WRITE, json={
+        "appid": URL_APPID, "name": "未开启通知的小程序",
+        "credential": {"mode": "url", "url": "https://example.com/provider", "bearer_token": "test-bearer"},
+    }).status_code == 201
+    values = {"quick": 10, "real_time": 0}
+    reads, messages = [], []
+    reject = True
+
+    def read(client, component):
+        reads.append((client.appid, component))
+        if values[component] is None:
+            raise upstream.invalid_response()
+        return values[component]
+
+    def send(request):
+        if request.url.path != "/hook/test-secret-url":
+            return wx(request)
+        assert request.url.host == "8.8.8.8"
+        assert request.headers["Host"] == request.extensions["sni_hostname"] == "open.feishu.cn"
+        messages.append((request.headers["Idempotency-Key"], json.loads(request.content)["content"]["text"]))
+        return httpx.Response(200, json={"code": 1 if reject else 0})
+
+    monkeypatch.setattr(upstream.WechatClient, "remaining", read)
+    monkeypatch.setattr(upstream, "_send", send)
+    def tick(steps=1):
+        nonlocal now
+        now += INTERVAL * steps
+        ShippingWorker(sessions, settings, now=lambda: now).run_once()
+
+    tick()
+    assert not reads
+    assert api.put(path, json={"url": url}).status_code == 403
+    assert api.put(path, headers=WRITE, json={"url": "http://localhost/test-secret-url"}).status_code == 422
+    unsigned = {"configured": True, "signature_enabled": False}
+    assert api.put(path, headers=WRITE, json={"url": url}).json()["data"] == unsigned
+    assert api.get(path).json()["data"] == unsigned
+    with sessions() as db:
+        assert "test-secret-url" not in db.get(SystemSetting, WEBHOOK_KEY).value
+        assert all("test-secret-url" not in str(c.after_data) for c in db.scalars(select(ChangeLog)))
+    tick(0)
+    assert not reads  # 09:45，配置 Webhook 不会立即发送
+    tick()
+    tick(0)
+    assert len(reads) == 2 and len(messages) == 1 and "剩余 0 次" in messages[0][1]
+    reject = False
+    tick()
+    assert messages[0] == messages[1]
+    assert api.put(path, headers=WRITE, json={"url": url}).status_code == 200
+    tick()
+    assert len(messages) == 2 and {appid for appid, _ in reads} == {APPID}
+    assert reads == [(APPID, "quick"), (APPID, "real_time"), (APPID, "real_time")]
+    now = datetime(2026, 12, 23, 1, 59)
+    tick(0)
+    assert len(messages) == 2
+    values["quick"] = None
+    now += timedelta(minutes=1)
+    tick(0)
+    assert len(messages) == 3 and messages[0][0] != messages[-1][0]
+    assert "实时验证" in messages[-1][1]
+    values.update(quick=9, real_time=1)
+    tick()
+    assert len(messages) == 4 and "快速验证" in messages[-1][1]
+    rules = f"{BASE}/{APPID}/settings"
+    assert api.patch(rules, headers=WRITE, json={"notifications": {"quick": -1}}).status_code == 422
+    assert api.patch(rules, headers=WRITE, json={"notifications": {"time": "24:00"}}).status_code == 422
+    assert api.patch(rules, headers=WRITE, json={"notifications": {"quick": None}}).status_code == 200
+    assert api.get(rules).json()["data"]["notifications"] == {"quick": None, "real_time": 1, "time": "10:00"}
+    assert api.patch(rules, headers=WRITE, json={"notifications": {"time": "00:05"}}).status_code == 200
+    assert api.patch(rules, headers=WRITE, json={"notifications": {"real_time": 2}}).status_code == 200
+    assert api.get(rules).json()["data"]["notifications"]["time"] == "00:05"
+    reads.clear()
+    now = datetime(2026, 12, 23, 16, 4)
+    tick(0)
+    assert not reads
+    now += timedelta(minutes=1)
+    tick(0)
+    assert reads == [(APPID, "real_time")]
+    assert len(messages) == 5 and messages[-1][0].endswith("2026-12-24")
+    assert api.put(path, headers=WRITE, json={"url": None}).json()["data"] == {"configured": False, "signature_enabled": False}
+    now += timedelta(days=1)
+    tick(0)
+    assert len(reads) == 1
+
+
+def test_legacy_quota_schedule_and_same_day_time_change(scenario, monkeypatch):
+    api, _, sessions, settings = scenario
+    now = datetime(2026, 12, 22, 1, 45)
+    monkeypatch.setattr("app.wechat.router.utcnow", lambda: now)
+    assert api.post(BASE, headers=WRITE, json={
+        "appid": APPID, "name": "测试门店", "credential": {"mode": "secret", "app_secret": "test-secret"},
+        "notifications": {"quick": 20},
+    }).status_code == 201
+    assert api.put(BASE + "/notification-webhook", headers=WRITE,
+                   json={"url": "https://example.com/notify"}).status_code == 200
+    with sessions.begin() as db:
+        program = db.get(WechatMiniProgram, APPID)
+        program.quota_alerts = {"quick": {"id": "old", "remaining": "10", "sent": True}}
+        program.quota_check_at = now
+    sent = []
+    def notify(ciphertext, settings, message, event_id):
+        sent.append(event_id)
+        return True
+
+    monkeypatch.setattr("app.wechat.notifications.send_message", notify)
+    worker = ShippingWorker(sessions, settings, now=lambda: now)
+    worker.run_once()
+    assert not sent
+    now += INTERVAL
+    worker.run_once()
+    assert len(sent) == 1
+    assert api.patch(f"{BASE}/{APPID}/settings", headers=WRITE, json={"notifications": {"time": "11:00"}}).status_code == 200
+    now += timedelta(hours=1)
+    worker.run_once()
+    assert len(sent) == 1
+    now += timedelta(days=1)
+    worker.run_once()
+    assert len(sent) == 2 and sent[0] != sent[1]
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_shipping_webhook_retries_summary_without_replaying_orders(scenario, monkeypatch, empty):
+    api, wx, sessions, settings = scenario
+    assert api.post(BASE, headers=WRITE, json={
+        "appid": APPID, "name": "测试门店", "credential": {"mode": "secret", "app_secret": "test-secret"},
+        "orders": {"shipping": {"time": "09:00", "item_description": "煲珠公物料"}},
+    }).status_code == 201
+    assert api.put(BASE + "/notification-webhook", headers=WRITE,
+                   json={"url": "https://qyapi.weixin.qq.com/bot?key=private"}).status_code == 200
+    sent = []
+    def send(request):
+        if request.url.path != "/bot":
+            return wx(request)
+        assert request.url.params["key"] == "private"
+        payload = json.loads(request.content)
+        assert payload["msgtype"] == "text"
+        sent.append((request.headers["Idempotency-Key"], payload["text"]["content"]))
+        if len(sent) == 1:
+            raise httpx.ReadTimeout("simulated")
+        return httpx.Response(200, json={"errcode": 0})
+
+    if empty:
+        monkeypatch.setattr(upstream.WechatClient, "pending_orders", lambda self: [])
+    monkeypatch.setattr(upstream, "_send", send)
+    local = (datetime.now(BEIJING) + timedelta(days=1)).replace(hour=9, minute=1)
+    now = local.astimezone(timezone.utc).replace(tzinfo=None)
+    for offset in (0, 1, 15, 30):
+        ShippingWorker(sessions, settings, now=lambda: now + timedelta(minutes=offset)).run_once()
+    assert len(sent) == 2 and sent[0] == sent[1]
+    assert str(local.date()) in sent[0][1]
+    expected = "处理 0 单，成功 0 单，失败 0 单，待核实 0 单" if empty else "处理 3 单，成功 1 单，失败 1 单，待核实 1 单"
+    assert expected in sent[0][1]
+    assert wx.uploaded == ([] if empty else ["accepted", "failed", "unknown"])
+
+
+@pytest.mark.parametrize("host", ["open.feishu.cn", "oapi.dingtalk.com", "example.com"])
+def test_signed_webhook_credentials_and_request(scenario, monkeypatch, host, caplog):
+    api, _, sessions, settings = scenario
+    path = BASE + "/notification-webhook"
+    url = f"https://{host}/hook?access_token=demo-robot"
+    assert api.put(path, headers=WRITE, json={"url": url}).status_code == 200
+    invalid = api.put(path, headers=WRITE, json={"signing_secret": "demo-secret "})
+    assert invalid.status_code == 422 and "demo-secret" not in invalid.text
+    signed = {"configured": True, "signature_enabled": True}
+    assert api.put(path, headers=WRITE, json={"signing_secret": "demo-secret"}).json()["data"] == signed
+    assert api.get(path).json()["data"] == signed
+    assert api.put(path, headers=WRITE, json={"url": "https://example.org/new"}).status_code == 422
+    assert api.put(path, headers=WRITE, json={
+        "url": "https://qyapi.weixin.qq.com/hook", "signing_secret": "demo-secret",
+    }).status_code == 422
+    with sessions() as db:
+        ciphertext = db.get(SystemSetting, WEBHOOK_KEY).value
+        changes = [(row.before_data, row.after_data) for row in db.scalars(select(ChangeLog))]
+    monkeypatch.setattr("app.wechat.notifications.time_ns", lambda: 1599360473123000000)
+
+    def receive(request):
+        assert request.url.params["access_token"] == "demo-robot"
+        assert request.headers["Host"] == host
+        body = json.loads(request.content)
+        if host == "oapi.dingtalk.com":
+            assert request.url.params["timestamp"] == "1599360473123"
+            assert request.url.params["sign"] == "xRbLIaPS6DdEctU76yBT2Wr845Q3Gnhr9KURaQuCGoM="
+            assert "sign" not in body
+        else:
+            assert body["timestamp"] == "1599360473"
+            assert body["sign"] == "3/MaVZ8JLIy4TUG+7KSFJqvUkTKd+HWY8g+56DZWq8s="
+        assert "demo-secret" not in str(request.url) + str(body)
+        return httpx.Response(200, json={"code": 0})
+
+    monkeypatch.setattr(upstream, "_send", receive)
+    assert send_message(ciphertext, settings, "通知", "test-event")
+    assert api.put(path, headers=WRITE, json={"signing_secret": None}).json()["data"] == {
+        "configured": True, "signature_enabled": False,
+    }
+    with sessions() as db:
+        original = db.get(SystemSetting, WEBHOOK_KEY).value
+        assert upstream.cipher(settings).decrypt(original.encode()).decode() == url
+    for credential in ("demo-robot", "demo-secret"):
+        assert credential not in ciphertext + str(changes) + caplog.text
+
+
+@pytest.mark.parametrize(("host", "receipt", "expected"), [
+    ("oapi.dingtalk.com", {"errcode": 0}, True),
+    ("oapi.dingtalk.com", {"errcode": 310000}, False),
+    ("open.larksuite.com", {}, False),
+    ("example.com", {"code": 200}, True),
+])
+def test_webhook_receipts_and_public_destination_check(scenario, monkeypatch, host, receipt, expected):
+    api, _, _, settings = scenario
+    url = f"https://{host}/hook"
+    ciphertext = upstream.cipher(settings).encrypt(url.encode()).decode()
+    calls = []
+    def post(request):
+        calls.append(request)
+        body = json.loads(request.content)
+        if host == "oapi.dingtalk.com":
+            assert body == {"msgtype": "text", "text": {"content": "测试消息"}}
+        else:
+            assert body == {"msg_type": "text", "content": {"text": "测试消息"}}
+        return httpx.Response(200, json=receipt)
+    monkeypatch.setattr(upstream, "_send", post)
+    assert send_message(ciphertext, settings, "测试消息", "test-event") is expected
+    monkeypatch.setattr(upstream.socket, "getaddrinfo", lambda *_a, **_kw: [(2, 1, 6, "", ("127.0.0.1", 443))])
+    assert api.put(BASE + "/notification-webhook", headers=WRITE, json={"url": url}).status_code == 422
+    assert not send_message(ciphertext, settings, "测试消息", "test-event")
+    assert len(calls) == 1
