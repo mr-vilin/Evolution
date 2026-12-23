@@ -219,7 +219,7 @@ it('shows each program independently and opens its shipping records from the ord
   const historyModal = screen.getByRole('dialog');
   expect(historyModal.closest('.ant-modal-centered')).toBeInTheDocument();
   expect(within(historyModal).getAllByRole('columnheader').map(header => header.textContent)).toEqual([
-    '任务ID', '状态', '处理订单', '成功', '失败', '待核实', '开始时间', '结束时间',
+    '任务ID', '状态', '处理订单', '成功', '失败', '待核实', '失败原因', '开始时间', '结束时间', '操作',
   ]);
   expect(within(historyModal).getByText(`${second.appid}/2026-12-11`)).toBeInTheDocument();
   const startTime = within(historyModal).getByRole('columnheader', { name: '开始时间' });
@@ -233,4 +233,38 @@ it('shows each program independently and opens its shipping records from the ord
   await user.click(screen.getByRole('button', { name: '刷新' }));
   expect(await screen.findByText('222')).toBeInTheDocument();
   expect(fetch.mock.calls.filter(([path]) => path.includes(`${second.appid}/overview`))).toHaveLength(2);
+});
+
+it('confirms the retry scope and refreshes the shipping history after queueing', async () => {
+  const scheduled = { ...second, orders: { shipping: { time: '10:00', item_description: '配送物料' } } };
+  const requests: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn((path: string, options?: RequestInit) => {
+    if (path === base) return json([scheduled]);
+    if (options?.method === 'POST') {
+      requests.push([path, JSON.parse(String(options.body))]);
+      return json({});
+    }
+    if (path.includes('/shipping-runs')) return json([{
+      business_date: '2026-12-23', started_at: '2026-12-23T02:00:13Z', finished_at: '2026-12-23T02:00:14Z',
+      status: 'failed', processed: 0, succeeded: 0, failed: 0, unconfirmed: 0, revision: 2,
+      failure_reason: '获取待发货订单：微信令牌无效或已过期（40001）',
+      retry_at: '2026-12-23T02:15:14Z', retry_count: 0, retry_scope: requests.length ? null : 'pending',
+      retry_kind: requests.length ? 'manual' : 'auto',
+    }], { total: 1 });
+    return json({ connected: true, pending: { value: 1 }, quick: { value: 0 }, real_time: { value: 0 } });
+  }));
+  const user = userEvent.setup();
+  render(<WechatMiniProgramsPage />);
+  await user.click(await screen.findByRole('button', { name: '查看发货任务记录' }));
+  expect(await screen.findByText(/40001/)).toBeInTheDocument();
+  expect(screen.getByText(/第 1\/3 次重试 · 10:15:14/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '重新执行' }));
+  expect(await screen.findByText(/当前全部待发货订单/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /取\s*消/ }));
+  expect(requests).toEqual([]);
+  await user.click(screen.getByRole('button', { name: '重新执行' }));
+  await user.click(await screen.findByRole('button', { name: '确认执行' }));
+  expect(await screen.findByText('已排队')).toBeInTheDocument();
+  expect(requests).toEqual([[`${base}/${second.appid}/shipping-runs/2026-12-23/retry`, { revision: 2 }]]);
+  expect(screen.queryByRole('button', { name: '重新执行' })).not.toBeInTheDocument();
 });

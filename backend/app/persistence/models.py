@@ -443,6 +443,8 @@ class WechatShippingRun(Base):
     failed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="已确认上报失败数")
     unconfirmed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="上报结果待核实数，含尚在请求中的订单")
     notify_at: Mapped[datetime | None] = mapped_column(DateTime, comment="下次投递发货汇总的 UTC 时间，空表示无需投递")
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime, comment="下次自动重试或人工补发的 UTC 时间，空表示未排队")
+    executions: Mapped[list | None] = mapped_column(JSON(none_as_null=True), comment="发货各轮触发方式、时间、脱敏结果及失败原因，空表示旧任务")
     error_code: Mapped[str | None] = mapped_column(String(64), comment="任务级失败或中断代码")
     create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="订单上报任务记录创建 UTC 时间")
     update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="订单上报任务记录最后修改 UTC 时间")
@@ -451,6 +453,7 @@ class WechatShippingRun(Base):
         Index("idx_wx_run_app_finish", "appid", "finished_at", "business_date"),
         Index("idx_wx_run_status", "appid", "status", "business_date"),
         Index("idx_wx_run_notify", "notify_at", "appid"),
+        Index("idx_wx_run_retry", "retry_at", "appid"),
         _table_args("微信小程序订单上报任务执行记录。AppID 和业务日期组成计划自然主键")
     )
 

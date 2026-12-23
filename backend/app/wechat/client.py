@@ -258,9 +258,9 @@ class WechatClient:
                 raise invalid_response()
             seen_cursors.add(cursor)
 
-    def report_shipping(self, order, description):
+    def report_shipping(self, order, description) -> tuple[str, WechatError | None]:
         if order.openid is None:
-            return "failed"
+            return "failed", WechatError("WECHAT_PAYER_MISSING", "订单缺少付款人标识")
         try:
             self._call("report_shipping", "/wxa/sec/order/upload_shipping_info", body={
                 "order_key": {"order_number_type": 2, "transaction_id": order.transaction_id},
@@ -271,9 +271,10 @@ class WechatClient:
             })
         except WechatError as exc:
             if not exc.uncertain and exc.code != "WECHAT_INVALID_RESPONSE":
-                return "failed"
-            return "succeeded" if self.shipping_confirmed(order.transaction_id) else "unconfirmed"
-        return "succeeded"
+                return "failed", exc
+            if not self.shipping_confirmed(order.transaction_id):
+                return "unconfirmed", exc
+        return "succeeded", None
 
     def order_status(self, transaction_id):
         payload = self._call("check_shipping", "/wxa/sec/order/get_order", body={"transaction_id": transaction_id})

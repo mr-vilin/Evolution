@@ -228,6 +228,152 @@ def test_daily_shipping_rechecks_orders_and_records_confirmed_and_uncertain_resu
     assert wx.uploaded == ["accepted", "failed", "unknown"]
 
 
+def _shipping_fixture(scenario, monkeypatch):
+    api, wx, sessions, settings = scenario
+    assert api.post(BASE, headers=WRITE, json={
+        "appid": APPID, "name": "测试门店", "credential": {"mode": "secret", "app_secret": "test-secret"},
+        "orders": {"shipping": {"time": "09:00", "item_description": "煲珠公物料"}},
+    }).status_code == 201
+    local = (datetime.now(BEIJING) + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    clock = [local.astimezone(timezone.utc).replace(tzinfo=None)]
+    monkeypatch.setattr("app.wechat.router.utcnow", lambda: clock[0])
+    path = f"{BASE}/{APPID}/shipping-runs"
+
+    def tick(minutes=0):
+        clock[0] += timedelta(minutes=minutes)
+        ShippingWorker(sessions, settings, now=lambda: clock[0]).run_once()
+        return api.get(path).json()["data"][0]
+
+    return tick, path + "/" + str(local.date()) + "/retry", clock
+
+
+def test_shipping_retries_list_only_three_times_across_worker_restarts(scenario, monkeypatch):
+    tick, _, _ = _shipping_fixture(scenario, monkeypatch)
+    calls = []
+    def reject(request):
+        if request.url.path.endswith("get_order_list"):
+            calls.append(1)
+            return httpx.Response(200, json={"errcode": 40001})
+        return scenario[1](request)
+    monkeypatch.setattr(upstream, "_send", reject)
+    row = tick()
+    assert "40001" in row["failure_reason"] and "令牌" in row["failure_reason"]
+    assert row["retry_at"] and row["retry_count"] == 0
+    for count in range(1, 4):
+        assert tick(14)["retry_count"] == count - 1
+        row = tick(1)
+        assert row["retry_count"] == count
+    assert row["status"] == "failed" and not row["retry_at"]
+    assert tick(60)["retry_count"] == 3
+    assert len(calls) == 8  # 每轮含一次即时刷新令牌
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_shipping_list_recovers_and_notifies_only_on_completion(scenario, monkeypatch, manual):
+    api, wx, _, _ = scenario
+    tick, retry, _ = _shipping_fixture(scenario, monkeypatch)
+    assert api.put(BASE + "/notification-webhook", headers=WRITE,
+                   json={"url": "https://example.com/hook"}).status_code == 200
+    sent, calls = [], []
+
+    def pending(self):
+        calls.append(1)
+        if len(calls) == 1:
+            raise upstream.WechatError("WECHAT_NETWORK_ERROR", "网络异常")
+        return [upstream.PendingOrder("accepted", "test-payer")]
+
+    monkeypatch.setattr(upstream.WechatClient, "pending_orders", pending)
+    monkeypatch.setattr("app.wechat.notifications.send_message", lambda *args: sent.append(args[-1]) or True)
+    row = tick()
+    assert row["retry_scope"] == "pending" and row["retry_at"] and not sent
+    if manual:
+        body = {"revision": row["revision"]}
+        assert api.post(retry, json=body).status_code == 403
+        assert api.post(retry, headers=WRITE, json=body).status_code == 202
+        assert api.post(retry, headers=WRITE, json=body).status_code == 409
+        assert len(calls) == 1
+    row = tick(1 if manual else 15)
+    assert row["status"] == "succeeded" and row["succeeded"] == 1
+    assert row["retry_at"] is None and row["failure_reason"] is None
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 409
+    tick(20)
+    assert len(sent) == 1 and len(calls) == 2 and wx.uploaded == ["accepted"]
+
+
+def test_manual_retry_only_rechecks_recorded_orders_and_preserves_unique_counts(scenario, monkeypatch):
+    api, wx, _, _ = scenario
+    tick, retry, clock = _shipping_fixture(scenario, monkeypatch)
+    row = tick()
+    assert row["retry_scope"] == "recorded" and not row["retry_at"]
+    assert "10060014" in row["failure_reason"]
+    assert (row["processed"], row["succeeded"], row["failed"], row["unconfirmed"]) == (3, 1, 1, 1)
+    clock[0] += timedelta(hours=16)  # 次日凌晨，只允许本轮记录过的异常单
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 202
+    monkeypatch.setattr(upstream.WechatClient, "pending_orders", lambda self: [
+        upstream.PendingOrder(tid, "test-payer") for tid in ("accepted", "unknown", "failed", "new")])
+    uploads = []
+    monkeypatch.setattr(upstream.WechatClient, "report_shipping",
+                        lambda self, order, description: (uploads.append(order.transaction_id) or "succeeded", None))
+    row = tick()
+    assert uploads == ["failed"]
+    assert (row["processed"], row["succeeded"], row["failed"], row["unconfirmed"]) == (3, 2, 0, 1)
+    assert "待核实" in row["failure_reason"]
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 202
+    monkeypatch.setattr(upstream.WechatClient, "order_status", lambda self, tid: (2, True))
+    assert tick()["status"] == "succeeded"
+    assert uploads == ["failed"]
+
+
+def test_interrupted_manual_retry_never_expands_scope_to_new_orders(scenario, monkeypatch):
+    api, wx, _, _ = scenario
+    tick, retry, _ = _shipping_fixture(scenario, monkeypatch)
+    row = tick()
+    submitted = list(wx.uploaded)
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 202
+    def interrupt(self, tid):
+        raise KeyboardInterrupt()
+    with monkeypatch.context() as patch:
+        patch.setattr(upstream.WechatClient, "order_status", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            tick()
+    monkeypatch.setattr(upstream.WechatClient, "pending_orders",
+                        lambda self: [upstream.PendingOrder("new", "test-payer")])
+    assert tick(1)["status"] == "partial"
+    assert tick(1)["retry_scope"] == "recorded"
+    assert wx.uploaded == submitted
+
+
+def test_precheck_failure_and_disabled_shipping_stop_manual_retry(scenario, monkeypatch):
+    api, wx, _, _ = scenario
+    tick, retry, _ = _shipping_fixture(scenario, monkeypatch)
+    def fail(self, tid):
+        raise upstream.WechatError("WECHAT_API_REJECTED", "微信拒绝请求", upstream_code=40001)
+    monkeypatch.setattr(upstream.WechatClient, "order_status", fail)
+    row = tick()
+    assert "订单状态核验" in row["failure_reason"] and "40001" in row["failure_reason"]
+    assert row["failed"] == 4 and not row["retry_at"]
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 202
+    assert api.put(f"{BASE}/{APPID}/orders", headers=WRITE, json={"orders": {"shipping": None}}).status_code == 200
+    monkeypatch.setattr(upstream.WechatClient, "order_status", lambda self, tid: (1, False))
+    row = tick(1)
+    assert not row["retry_at"] and not row["retry_scope"] and not wx.uploaded
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 409
+
+
+def test_old_list_failure_is_not_replayed_across_beijing_midnight(scenario, monkeypatch):
+    api, wx, _, _ = scenario
+    tick, retry, clock = _shipping_fixture(scenario, monkeypatch)
+    def fail(self):
+        raise upstream.WechatError("WECHAT_NETWORK_ERROR", "网络异常")
+    monkeypatch.setattr(upstream.WechatClient, "pending_orders", fail)
+    clock[0] = clock[0].replace(hour=15, minute=50)
+    row = tick()
+    assert not row["retry_at"]
+    assert not tick(15)["retry_scope"]
+    assert api.post(retry, headers=WRITE, json={"revision": row["revision"]}).status_code == 409
+    assert not wx.uploaded
+
+
 def test_worker_recovery_rechecks_the_interrupted_submission_without_sending_it_again(scenario):
     api, wx, sessions, settings = scenario
     response = api.post(BASE, headers=WRITE, json={

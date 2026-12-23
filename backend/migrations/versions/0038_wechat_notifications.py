@@ -22,7 +22,7 @@ def upgrade():
     op.create_index("idx_wx_run_notify", "wechat_shipping_run", ["notify_at", "appid"])
 
 
-def downgrade():
+def check_downgrade(source_revision):
     if op.get_context().as_sql:
         raise RuntimeError("WECHAT_NOTIFY_DOWNGRADE_REQUIRES_ONLINE_CHECK")
     db = op.get_bind()
@@ -36,11 +36,15 @@ def downgrade():
     # 跨多个版本回退时，先运行后续步骤的数据保护，再执行 MySQL 隐式提交的 DDL。
     scripts = ScriptDirectory.from_config(context.config)
     steps = {step.revision for step in scripts.iterate_revisions(
-        revision, context.get_revision_argument(), select_for_downgrade=True)}
+        source_revision, context.get_revision_argument(), select_for_downgrade=True)}
     if down_revision in steps and db.scalar(sa.text("SELECT 1 FROM employee_departure_snapshot LIMIT 1")):
         raise RuntimeError("DEPARTURE_SNAPSHOT_NOT_EMPTY")
     if "0035_wechat_miniprogram" in steps:
-        scripts.get_revision("0035_wechat_miniprogram").module.check_downgrade(revision)
+        scripts.get_revision("0035_wechat_miniprogram").module.check_downgrade(source_revision)
+
+
+def downgrade():
+    check_downgrade(revision)
     op.drop_index("idx_wx_run_notify", table_name="wechat_shipping_run")
     op.drop_column("wechat_shipping_run", "notify_at")
     for column in ("quota_check_at", "quota_alerts", "quick_threshold", "real_time_threshold"):

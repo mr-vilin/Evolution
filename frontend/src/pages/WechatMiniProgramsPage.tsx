@@ -27,6 +27,12 @@ type ShippingRun = {
   succeeded: number;
   failed: number;
   unconfirmed: number;
+  failure_reason: string | null;
+  retry_at: string | null;
+  retry_kind: 'auto' | 'manual' | null;
+  retry_count: number;
+  retry_scope: 'pending' | 'recorded' | null;
+  revision: number;
 };
 type Fields = {
   name: string;
@@ -340,32 +346,73 @@ function MetricValue({ label, metric, suffix, disabled, action }: {
 
 function ShippingHistoryDialog({ app, close, reload }: { app: MiniProgram; close: () => void; reload: number }) {
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<ShippingRun | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
   const [sort, setSort] = useState<{ field: 'started_at' | 'finished_at'; order: 'ascend' | 'descend' } | null>(null);
   const prefix = endpoint + '/' + app.appid;
   const history = useResource<ShippingRun[]>(prefix + '/shipping-runs' + query({
     page, order_by: sort?.field ?? 'started_at', sort: sort?.order === 'ascend' ? 'asc' : 'desc', refresh: reload || undefined,
   }), true);
   const total = typeof history.meta.total === 'number' ? history.meta.total : 0;
+  const pending = history.data?.some(row => row.status === 'running' || row.retry_at);
+  const refresh = history.reload;
+  useEffect(() => {
+    if (!pending || history.loading || history.error) return;
+    const timer = window.setTimeout(refresh, 5000);
+    return () => window.clearTimeout(timer);
+  }, [pending, history.loading, history.error, refresh]);
+  async function retry() {
+    if (!selected || submitting) return;
+    setSubmitting(true);
+    try {
+      await request<ShippingRun>(prefix + '/shipping-runs/' + selected.business_date + '/retry', {
+        method: 'POST', body: { revision: selected.revision },
+      });
+      setError('');
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : '提交结果未知，请刷新核对任务状态');
+    } finally {
+      setSubmitting(false);
+      setSelected(null);
+      refresh();
+    }
+  }
   const columns: TableProps<ShippingRun>['columns'] = [
-    { title: '任务ID', dataIndex: 'business_date', width: 240, render: (date: string) => `${app.appid}/${date}` },
-    { title: '状态', dataIndex: 'status', width: 92, render: (status: ShippingRun['status']) => {
+    { title: '任务ID', dataIndex: 'business_date', width: 238, render: (date: string) => `${app.appid}/${date}` },
+    { title: '状态', dataIndex: 'status', width: 104, render: (status: ShippingRun['status'], row) => {
+      if (row.retry_at) return <Tag color="processing">{row.retry_kind === 'auto' ? '等待重试' : '已排队'}</Tag>;
       const [color, label] = statusLabels[status];
       return <Tag color={color}>{label}</Tag>;
     } },
-    { title: '处理订单', dataIndex: 'processed', align: 'right' as const },
-    { title: '成功', dataIndex: 'succeeded', align: 'right' as const },
-    { title: '失败', dataIndex: 'failed', align: 'right' as const },
-    { title: '待核实', dataIndex: 'unconfirmed', align: 'right' as const },
+    { title: '处理订单', dataIndex: 'processed', width: 84, align: 'right' as const },
+    { title: '成功', dataIndex: 'succeeded', width: 60, align: 'right' as const },
+    { title: '失败', dataIndex: 'failed', width: 60, align: 'right' as const },
+    { title: '待核实', dataIndex: 'unconfirmed', width: 72, align: 'right' as const },
+    { title: '失败原因', dataIndex: 'failure_reason', render: (value: string | null, row) => <>
+      <div>{value?.trim() || '-'}</div>
+      {row.retry_at && row.retry_kind === 'auto' && <Typography.Text type="secondary">
+        第 {row.retry_count + 1}/3 次重试 · {formatTime(row.retry_at).slice(11)}
+      </Typography.Text>}
+      {!row.retry_at && row.status === 'failed' && row.retry_count === 3 &&
+        <Typography.Text type="secondary">已自动重试 3 次</Typography.Text>}
+    </> },
     ...(['started_at', 'finished_at'] as const).map((field) => ({
       title: field === 'started_at' ? '开始时间' : '结束时间', dataIndex: field, key: field,
-      width: 168, render: renderTime, sorter: true, sortOrder: sort?.field === field ? sort.order : null,
+      width: 146, render: renderTime, sorter: true, sortOrder: sort?.field === field ? sort.order : null,
       sortDirections: ['descend', 'ascend', 'descend'] as ('ascend' | 'descend')[],
     })),
+    { title: '操作', key: 'action', fixed: 'end', width: 96, render: (_, row) => row.retry_scope
+      ? <Button type="link" size="small" disabled={submitting || Boolean(history.error)}
+          onClick={() => setSelected(row)}>重新执行</Button>
+      : '-' },
   ];
-  return <Modal open centered title={app.name + ' · 发货任务记录'} width={1080} footer={null} onCancel={close}>
+  return <Modal open centered title={app.name + ' · 发货任务记录'} width={1312} footer={null} onCancel={close}>
+    {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 12 }} />}
     {history.error && <Alert type="warning" showIcon title={history.error.message} style={{ marginBottom: 12 }} />}
     <Table<ShippingRun> size="small" rowKey="business_date" dataSource={history.data ?? []}
-      columns={columns} scroll={{ x: 960 }} loading={history.loading} locale={{ emptyText: '暂无上报任务记录' }}
+      columns={columns} scroll={{ x: 1230, y: 'min(540px, max(120px, 100dvh - 260px))' }}
+      loading={history.loading && !history.data} locale={{ emptyText: '暂无上报任务记录' }}
       pagination={{ current: page, pageSize: 10, total, showSizeChanger: false, hideOnSinglePage: true }}
       onChange={(pagination, _filters, sorter, extra) => {
         if (extra.action === 'paginate') setPage(pagination.current ?? 1);
@@ -375,6 +422,14 @@ function ShippingHistoryDialog({ app, close, reload }: { app: MiniProgram; close
           setPage(1);
         }
       }} />
+    <Modal open={Boolean(selected)} centered title="确认重新执行发货任务？" okText="确认执行" cancelText="取消"
+      confirmLoading={submitting} onOk={retry} onCancel={() => { if (!submitting) setSelected(null); }}>
+      <p>{app.name} · {selected?.business_date}</p>
+      <p>{selected?.retry_scope === 'pending'
+        ? '将重新获取当前全部待发货订单，并向微信上报仍待发货的订单。'
+        : '仅核对原任务的异常订单。仍待发货的失败订单将重新上报，待核实订单只查询状态。'}</p>
+      {selected?.retry_at && <p>本次执行将替代已安排的下一次自动重试。</p>}
+    </Modal>
   </Modal>;
 }
 

@@ -125,6 +125,8 @@ def deliver_notifications(transaction, settings, appid, now):
             if run.notify_at is None or run.notify_at > now:
                 continue
             event_id = f"shipping:{appid}:{day}"
+            if len(run.executions or []) > 1:
+                event_id += f":{len(run.executions)}"
             if not hook or now >= run.finished_at + timedelta(days=1):
                 log.warning("wechat.notification_expired event_id=%s", event_id)
                 run.notify_at = None

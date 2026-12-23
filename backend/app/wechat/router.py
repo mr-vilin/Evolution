@@ -1,5 +1,5 @@
 """管理员登记、小程序设置和用量看板。"""
-from datetime import datetime, time as time_type, timezone
+from datetime import date, datetime, time as time_type, timezone
 import logging
 from time import monotonic
 from typing import Annotated, Generic, Literal, TypeVar
@@ -21,6 +21,7 @@ from .notifications import (
     COMPONENTS, DEFAULT_QUOTA_TIME, SIGNED_PREFIX, WEBHOOK_KEY, decrypt_webhook,
     encrypt_webhook, quota_time, schedule_quota,
 )
+from .shipping_retry import failure_reason, manual_scope, queue_retry, retry_count
 
 log = logging.getLogger("uvicorn.error.evolution.wechat")
 PREFIX = "/admin/api/wechat/miniprograms"
@@ -195,6 +196,16 @@ class ShippingRun(BaseModel):
     failed: int
     unconfirmed: int
     error_code: str | None
+    failure_reason: str | None
+    retry_at: datetime | None
+    retry_kind: Literal["manual", "auto"] | None
+    retry_count: int
+    retry_scope: Literal["pending", "recorded"] | None
+    revision: int
+
+
+class RetryShipping(StrictInput):
+    revision: int = Field(strict=True, ge=0, description="任务记录当前修订号，防止重复提交")
 
 
 def _api_error(status, code, message):
@@ -547,6 +558,39 @@ def _metric(read):
         return {"value": None, "error": _upstream_message(exc)}
 
 
+def _shipping_view(app, run, now):
+    return ShippingRun(
+        business_date=run.business_date.isoformat(), started_at=run.started_at.replace(tzinfo=timezone.utc),
+        finished_at=run.finished_at.replace(tzinfo=timezone.utc) if run.finished_at else None,
+        status=run.status, processed=run.processed, succeeded=run.succeeded,
+        failed=run.failed, unconfirmed=run.unconfirmed, error_code=run.error_code,
+        failure_reason=failure_reason(run), retry_count=retry_count(run),
+        retry_at=run.retry_at.replace(tzinfo=timezone.utc) if run.retry_at else None,
+        retry_kind=run.executions[-1]["kind"] if run.retry_at else None,
+        retry_scope=manual_scope(app, run, now), revision=len(run.executions or []),
+    )
+
+
+@router.post("/{appid}/shipping-runs/{business_date}/retry", status_code=202,
+             response_model=Envelope[ShippingRun], operation_id="wechat_shipping_retry")
+def retry_shipping(appid: AppID, business_date: date, body: RetryShipping, request: Request,
+                   identity=Depends(_writer), runtime=Depends(get_runtime)):
+    with runtime.sessions.begin() as db:
+        app = _app(db, appid, lock=True)
+        run = db.get(WechatShippingRun, (appid, business_date), with_for_update=True)
+        if run is None:
+            raise _api_error(404, "WECHAT_RUN_NOT_FOUND", "发货任务不存在")
+        now = utcnow()
+        scope = manual_scope(app, run, now)
+        if not scope or body.revision != len(run.executions or []):
+            raise _api_error(409, "WECHAT_RETRY_CONFLICT", "当前任务无法重新执行，请刷新后核对任务状态和发货设置")
+        queue_retry(run, app, now, "manual", scope, request_id=request.state.wechat_request_id)
+        _change(db, app, identity, {"business_date": str(business_date), "revision": body.revision},
+                {"action": "wechat_shipping_retry", "business_date": str(business_date),
+                 "scope": scope, "request_id": request.state.wechat_request_id})
+        return Envelope(data=_shipping_view(app, run, now))
+
+
 @router.get("/{appid}/shipping-runs", response_model=Envelope[list[ShippingRun]], operation_id="wechat_shipping_history")
 def history(appid: AppID, page: Annotated[int, Query(ge=1, le=10000)] = 1,
             order_by: Literal["started_at", "finished_at"] = "started_at",
@@ -554,17 +598,13 @@ def history(appid: AppID, page: Annotated[int, Query(ge=1, le=10000)] = 1,
             identity=Depends(_reader), runtime=Depends(get_runtime)):
     page_size = 10
     with runtime.sessions() as db:
-        _app(db, appid)
+        app = _app(db, appid)
         query = select(WechatShippingRun).where(WechatShippingRun.appid == appid)
         total = db.scalar(select(func.count()).select_from(query.subquery()))
         column = WechatShippingRun.started_at if order_by == "started_at" else WechatShippingRun.finished_at
         direction = column.asc() if sort == "asc" else column.desc()
         runs = list(db.scalars(query.order_by(column.is_(None), direction, WechatShippingRun.business_date.desc())
                                .offset((page - 1) * page_size).limit(page_size)))
-        records = [ShippingRun(
-            business_date=run.business_date.isoformat(), started_at=run.started_at.replace(tzinfo=timezone.utc),
-            finished_at=run.finished_at.replace(tzinfo=timezone.utc) if run.finished_at else None,
-            status=run.status, processed=run.processed, succeeded=run.succeeded,
-            failed=run.failed, unconfirmed=run.unconfirmed, error_code=run.error_code,
-        ) for run in runs]
+        now = utcnow()
+        records = [_shipping_view(app, run, now) for run in runs]
         return Envelope(data=records, meta={"total": total, "page_size": page_size})
