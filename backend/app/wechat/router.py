@@ -1,21 +1,27 @@
 """管理员登记、小程序设置和用量看板。"""
-from datetime import datetime, time as time_type, timezone
+from datetime import date, datetime, time as time_type, timezone
 import logging
 from time import monotonic
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import uuid4
 
 import httpx
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.dependencies import get_admin_identity, get_runtime, require_admin_write
-from app.persistence.models import ChangeLog, WechatApiCall, WechatMiniProgram, WechatShippingRun
+from app.persistence.models import ChangeLog, SystemSetting, WechatApiCall, WechatMiniProgram, WechatShippingRun
 
-from .client import WechatClient, WechatError, client_for, decrypt_credentials, encrypt_credentials, token_url, utcnow
+from .client import WechatClient, WechatError, cipher, client_for, decrypt_credentials, encrypt_credentials, pinned_token_url, token_url, utcnow
+from .notifications import (
+    COMPONENTS, DEFAULT_QUOTA_TIME, SIGNED_PREFIX, WEBHOOK_KEY, decrypt_webhook,
+    encrypt_webhook, quota_time, schedule_quota,
+)
+from .shipping_retry import failure_reason, manual_scope, queue_retry, retry_count
 
 log = logging.getLogger("uvicorn.error.evolution.wechat")
 PREFIX = "/admin/api/wechat/miniprograms"
@@ -90,11 +96,53 @@ class OrderConfig(StrictInput):
     shipping: ShippingConfig | None = None
 
 
+Threshold = Annotated[int, Field(strict=True, ge=1, le=4294967295)]
+
+
+class NotificationRules(StrictInput):
+    quick: Threshold | None = None
+    real_time: Threshold | None = None
+    time: ClockTime = Field(default=DEFAULT_QUOTA_TIME, description="每日余量通知时间，北京时间 HH:mm，省略时保留原配置")
+
+
+class WebhookConfig(StrictInput):
+    url: SecretStr | None = Field(default=None, description="公网 HTTPS Webhook 地址，省略时沿用当前地址，传 null 清除")
+    signing_secret: SecretStr | None = Field(default=None, description="机器人签名密钥，传 null 关闭签名校验")
+
+    @field_validator("signing_secret")
+    @classmethod
+    def validate_signing_secret(cls, value):
+        if value is not None:
+            raw = value.get_secret_value()
+            if not 1 <= len(raw) <= 512 or any(c.isspace() or not c.isprintable() for c in raw):
+                raise ValueError("请填写有效的签名密钥")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value):
+        if value is not None:
+            raw = value.get_secret_value()
+            if len(raw) > 2048:
+                raise ValueError("地址过长")
+            try:
+                token_url(raw)
+            except (ValueError, httpx.InvalidURL):
+                raise ValueError("请输入有效的 HTTPS 地址") from None
+        return value
+
+
+class WebhookStatus(BaseModel):
+    configured: bool
+    signature_enabled: bool = False
+
+
 class Register(StrictInput):
     appid: AppID
     name: Name
     credential: Annotated[UrlCredential | SecretCredential, Field(discriminator="mode")]
     orders: OrderConfig | None = None
+    notifications: NotificationRules | None = None
 
 
 class UpdateOrders(StrictInput):
@@ -105,6 +153,7 @@ class UpdateSettings(StrictInput):
     name: Name | None = None
     credential: Annotated[UpdateUrlCredential | SecretCredential, Field(discriminator="mode")] | None = None
     orders: OrderConfig | None = Field(default=None, description="省略时保留，传 null 时关闭订单发货")
+    notifications: NotificationRules | None = Field(default=None, description="按组件更新，阈值为 null 关闭该组件通知")
 
 
 class MiniProgram(BaseModel):
@@ -121,6 +170,7 @@ class CredentialPreview(BaseModel):
 
 class MiniProgramSettings(MiniProgram):
     credential: CredentialPreview
+    notifications: NotificationRules
 
 
 class Metric(BaseModel, Generic[T]):
@@ -146,6 +196,16 @@ class ShippingRun(BaseModel):
     failed: int
     unconfirmed: int
     error_code: str | None
+    failure_reason: str | None
+    retry_at: datetime | None
+    retry_kind: Literal["manual", "auto"] | None
+    retry_count: int
+    retry_scope: Literal["pending", "recorded"] | None
+    revision: int
+
+
+class RetryShipping(StrictInput):
+    revision: int = Field(strict=True, ge=0, description="任务记录当前修订号，防止重复提交")
 
 
 def _api_error(status, code, message):
@@ -216,6 +276,22 @@ def _apply_orders(app, orders):
     app.schedule_updated_at = utcnow()
 
 
+def _rules(app):
+    return NotificationRules(quick=app.quick_threshold, real_time=app.real_time_threshold, time=quota_time(app))
+
+
+def _apply_rules(app, rules):
+    if rules is None:
+        return
+    before = _rules(app)
+    for key in COMPONENTS.keys() & rules.model_fields_set:
+        setattr(app, key + "_threshold", getattr(rules, key))
+    if "time" in rules.model_fields_set and rules.time != before.time:
+        app.quota_alerts = {**(app.quota_alerts or {}), "time": rules.time}
+    if _rules(app) != before:
+        schedule_quota(app, utcnow())
+
+
 def _change(db, app, identity, before, after):
     db.add(ChangeLog(
         object_type="wechat_miniprogram", object_id=app.appid, object_name=app.name,
@@ -278,6 +354,80 @@ def list_apps(identity=Depends(_reader), runtime=Depends(get_runtime)):
         return Envelope(data=[_view(app) for app in apps])
 
 
+def _webhook_status(row):
+    return WebhookStatus(configured=row is not None, signature_enabled=bool(row and row.value.startswith(SIGNED_PREFIX)))
+
+
+@router.get("/notification-webhook", response_model=Envelope[WebhookStatus], operation_id="wechat_webhook_read")
+def read_webhook(identity=Depends(_reader), runtime=Depends(get_runtime)):
+    with runtime.sessions() as db:
+        return Envelope(data=_webhook_status(db.get(SystemSetting, WEBHOOK_KEY)))
+
+
+@router.put("/notification-webhook", response_model=Envelope[WebhookStatus], operation_id="wechat_webhook_update")
+def update_webhook(body: WebhookConfig, identity=Depends(_writer), runtime=Depends(get_runtime),
+                   settings=Depends(get_settings)):
+    clear = "url" in body.model_fields_set and body.url is None
+    if not body.model_fields_set or (clear and body.signing_secret is not None):
+        raise _api_error(422, "WECHAT_WEBHOOK_INVALID", "请检查 Webhook 地址和签名设置")
+    raw = body.url.get_secret_value() if body.url else None
+    if raw:
+        try:
+            pinned_token_url(raw)
+        except WechatError:
+            raise _api_error(422, "WECHAT_WEBHOOK_NETWORK", "Webhook 域名须能解析到公网地址") from None
+    with runtime.sessions.begin() as db:
+        db.get(SystemSetting, "task_queue_lock", with_for_update=True)
+        row = db.get(SystemSetting, WEBHOOK_KEY, with_for_update=True)
+        previous = _webhook_status(row)
+        if clear:
+            if not row:
+                return Envelope(data=previous)
+            db.delete(row)
+            db.execute(update(WechatShippingRun).where(WechatShippingRun.notify_at.is_not(None)).values(notify_at=None))
+            result = WebhookStatus(configured=False)
+        else:
+            try:
+                fernet = cipher(settings)
+            except WechatError as exc:
+                raise _api_error(503, exc.code, exc.message) from None
+            old_url, old_secret = None, None
+            if row:
+                try:
+                    old_url, old_secret = decrypt_webhook(fernet, row.value)
+                except InvalidToken:
+                    if not raw:
+                        raise _api_error(409, "WECHAT_WEBHOOK_UNAVAILABLE", "无法读取原配置，请重新填写地址和签名设置") from None
+            url = raw or old_url
+            if not url:
+                raise _api_error(422, "WECHAT_WEBHOOK_REQUIRED", "请先填写 Webhook 地址")
+            if previous.signature_enabled and "signing_secret" not in body.model_fields_set and url != old_url:
+                raise _api_error(422, "WECHAT_WEBHOOK_SECRET_REQUIRED", "更换地址时请重新填写签名密钥或关闭签名校验")
+            secret = old_secret
+            if "signing_secret" in body.model_fields_set:
+                secret = body.signing_secret.get_secret_value() if body.signing_secret else None
+            if secret and token_url(url).host == "qyapi.weixin.qq.com":
+                raise _api_error(422, "WECHAT_WEBHOOK_SIGNATURE_UNSUPPORTED", "企业微信机器人使用地址中的 key，请关闭签名校验")
+            if (url, secret) == (old_url, old_secret):
+                return Envelope(data=previous)
+            encrypted = encrypt_webhook(fernet, url, secret)
+            if row:
+                row.value = encrypted
+            else:
+                db.add(SystemSetting(setting_key=WEBHOOK_KEY, value=encrypted))
+            result = WebhookStatus(configured=True, signature_enabled=secret is not None)
+            if url != old_url:
+                now = utcnow()
+                for app in db.scalars(select(WechatMiniProgram).where(
+                    WechatMiniProgram.quick_threshold.is_not(None) | WechatMiniProgram.real_time_threshold.is_not(None)
+                ).with_for_update()):
+                    schedule_quota(app, now)
+        db.add(ChangeLog(object_type="wechat_notification", object_id=WEBHOOK_KEY, object_name="小程序通知 Webhook",
+                         source="admin", actor=f"admin:{identity.open_id}", committed_at=utcnow(),
+                         before_data=previous.model_dump(), after_data=result.model_dump()))
+    return Envelope(data=result)
+
+
 @router.post("", status_code=201, response_model=Envelope[MiniProgram], operation_id="wechat_app_create")
 def register(body: Register, request: Request, identity=Depends(_writer), runtime=Depends(get_runtime),
              settings=Depends(get_settings)):
@@ -296,12 +446,13 @@ def register(body: Register, request: Request, identity=Depends(_writer), runtim
 
     app = WechatMiniProgram(appid=body.appid, name=body.name, token_mode=mode, credential_ciphertext=encrypted)
     _apply_orders(app, body.orders)
+    _apply_rules(app, body.notifications)
     result = _view(app)
     try:
         with runtime.sessions.begin() as db:
             db.add(app)
             db.flush()
-            _change(db, app, identity, None, {**result.model_dump(), "token_mode": mode})
+            _change(db, app, identity, None, {**result.model_dump(), "token_mode": mode, "notifications": _rules(app).model_dump()})
     except IntegrityError:
         with runtime.sessions() as db:
             if db.get(WechatMiniProgram, body.appid):
@@ -324,7 +475,7 @@ def read_settings(appid: AppID, identity=Depends(_reader), runtime=Depends(get_r
             preview.masked_url = f"https://{url.netloc.decode('ascii')}/****{suffix}"
             if bearer := credentials.get("bearer_token"):
                 preview.masked_bearer_token = f"{bearer[:4]}****{bearer[-4:]}" if len(bearer) > 8 else "****"
-        return Envelope(data=MiniProgramSettings(**_view(app).model_dump(), credential=preview))
+        return Envelope(data=MiniProgramSettings(**_view(app).model_dump(), credential=preview, notifications=_rules(app)))
 
 
 @router.patch("/{appid}/settings", response_model=Envelope[MiniProgram], operation_id="wechat_settings_update")
@@ -345,6 +496,7 @@ def update_settings(appid: AppID, body: UpdateSettings, request: Request, identi
         app = _app(db, appid, lock=True)
         before = _view(app)
         previous_mode = app.token_mode
+        previous_rules = _rules(app)
         if body.credential is not None and app.credential_ciphertext != snapshot.credential_ciphertext:
             raise _api_error(409, "WECHAT_SETTINGS_CHANGED", "凭据已被更新，请重新打开设置后再试")
         if encrypted is not None:
@@ -354,10 +506,12 @@ def update_settings(appid: AppID, body: UpdateSettings, request: Request, identi
             app.name = body.name
         if "orders" in body.model_fields_set and before.orders != body.orders:
             _apply_orders(app, body.orders)
+        _apply_rules(app, body.notifications)
         result = _view(app)
-        if result != before or encrypted is not None:
-            _change(db, app, identity, {**before.model_dump(), "token_mode": previous_mode},
-                    {**result.model_dump(), "token_mode": app.token_mode, "credential_updated": encrypted is not None})
+        if result != before or encrypted is not None or previous_rules != _rules(app):
+            _change(db, app, identity, {**before.model_dump(), "token_mode": previous_mode, "notifications": previous_rules.model_dump()},
+                    {**result.model_dump(), "token_mode": app.token_mode, "credential_updated": encrypted is not None,
+                     "notifications": _rules(app).model_dump()})
     return Envelope(data=result)
 
 
@@ -404,6 +558,39 @@ def _metric(read):
         return {"value": None, "error": _upstream_message(exc)}
 
 
+def _shipping_view(app, run, now):
+    return ShippingRun(
+        business_date=run.business_date.isoformat(), started_at=run.started_at.replace(tzinfo=timezone.utc),
+        finished_at=run.finished_at.replace(tzinfo=timezone.utc) if run.finished_at else None,
+        status=run.status, processed=run.processed, succeeded=run.succeeded,
+        failed=run.failed, unconfirmed=run.unconfirmed, error_code=run.error_code,
+        failure_reason=failure_reason(run), retry_count=retry_count(run),
+        retry_at=run.retry_at.replace(tzinfo=timezone.utc) if run.retry_at else None,
+        retry_kind=run.executions[-1]["kind"] if run.retry_at else None,
+        retry_scope=manual_scope(app, run, now), revision=len(run.executions or []),
+    )
+
+
+@router.post("/{appid}/shipping-runs/{business_date}/retry", status_code=202,
+             response_model=Envelope[ShippingRun], operation_id="wechat_shipping_retry")
+def retry_shipping(appid: AppID, business_date: date, body: RetryShipping, request: Request,
+                   identity=Depends(_writer), runtime=Depends(get_runtime)):
+    with runtime.sessions.begin() as db:
+        app = _app(db, appid, lock=True)
+        run = db.get(WechatShippingRun, (appid, business_date), with_for_update=True)
+        if run is None:
+            raise _api_error(404, "WECHAT_RUN_NOT_FOUND", "发货任务不存在")
+        now = utcnow()
+        scope = manual_scope(app, run, now)
+        if not scope or body.revision != len(run.executions or []):
+            raise _api_error(409, "WECHAT_RETRY_CONFLICT", "当前任务无法重新执行，请刷新后核对任务状态和发货设置")
+        queue_retry(run, app, now, "manual", scope, request_id=request.state.wechat_request_id)
+        _change(db, app, identity, {"business_date": str(business_date), "revision": body.revision},
+                {"action": "wechat_shipping_retry", "business_date": str(business_date),
+                 "scope": scope, "request_id": request.state.wechat_request_id})
+        return Envelope(data=_shipping_view(app, run, now))
+
+
 @router.get("/{appid}/shipping-runs", response_model=Envelope[list[ShippingRun]], operation_id="wechat_shipping_history")
 def history(appid: AppID, page: Annotated[int, Query(ge=1, le=10000)] = 1,
             order_by: Literal["started_at", "finished_at"] = "started_at",
@@ -411,17 +598,13 @@ def history(appid: AppID, page: Annotated[int, Query(ge=1, le=10000)] = 1,
             identity=Depends(_reader), runtime=Depends(get_runtime)):
     page_size = 10
     with runtime.sessions() as db:
-        _app(db, appid)
+        app = _app(db, appid)
         query = select(WechatShippingRun).where(WechatShippingRun.appid == appid)
         total = db.scalar(select(func.count()).select_from(query.subquery()))
         column = WechatShippingRun.started_at if order_by == "started_at" else WechatShippingRun.finished_at
         direction = column.asc() if sort == "asc" else column.desc()
         runs = list(db.scalars(query.order_by(column.is_(None), direction, WechatShippingRun.business_date.desc())
                                .offset((page - 1) * page_size).limit(page_size)))
-        records = [ShippingRun(
-            business_date=run.business_date.isoformat(), started_at=run.started_at.replace(tzinfo=timezone.utc),
-            finished_at=run.finished_at.replace(tzinfo=timezone.utc) if run.finished_at else None,
-            status=run.status, processed=run.processed, succeeded=run.succeeded,
-            failed=run.failed, unconfirmed=run.unconfirmed, error_code=run.error_code,
-        ) for run in runs]
+        now = utcnow()
+        records = [_shipping_view(app, run, now) for run in runs]
         return Envelope(data=records, meta={"total": total, "page_size": page_size})

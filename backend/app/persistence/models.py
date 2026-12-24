@@ -408,6 +408,10 @@ class WechatMiniProgram(Base):
     shipping_time: Mapped[time_type | None] = mapped_column(Time, comment="北京时间每日上报时刻，空表示暂停自动上报")
     item_description: Mapped[str | None] = mapped_column(String(120), comment="自动上报使用的商品描述")
     schedule_updated_at: Mapped[datetime] = mapped_column(DateTime, comment="当前上报计划开始生效的 UTC 时间")
+    quick_threshold: Mapped[int | None] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), comment="快速验证余量提醒阈值，空表示关闭")
+    real_time_threshold: Mapped[int | None] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), comment="实时验证余量提醒阈值，空表示关闭")
+    quota_alerts: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), comment="各组件当前低余量事件的标识、首次余量及投递状态")
+    quota_check_at: Mapped[datetime | None] = mapped_column(DateTime, comment="下次允许检查组件余量的 UTC 时间，空表示立即检查")
     create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="小程序登记记录创建 UTC 时间")
     update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="小程序登记记录最后修改 UTC 时间")
     __table_args__ = (
@@ -438,6 +442,9 @@ class WechatShippingRun(Base):
     succeeded: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="已确认上报成功数")
     failed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="已确认上报失败数")
     unconfirmed: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), "mysql"), server_default="0", comment="上报结果待核实数，含尚在请求中的订单")
+    notify_at: Mapped[datetime | None] = mapped_column(DateTime, comment="下次投递发货汇总的 UTC 时间，空表示无需投递")
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime, comment="下次自动重试或人工补发的 UTC 时间，空表示未排队")
+    executions: Mapped[list | None] = mapped_column(JSON(none_as_null=True), comment="发货各轮触发方式、时间、脱敏结果及失败原因，空表示旧任务")
     error_code: Mapped[str | None] = mapped_column(String(64), comment="任务级失败或中断代码")
     create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text("CURRENT_TIMESTAMP"), comment="订单上报任务记录创建 UTC 时间")
     update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"), comment="订单上报任务记录最后修改 UTC 时间")
@@ -445,6 +452,8 @@ class WechatShippingRun(Base):
         Index("idx_wx_run_app_start", "appid", "started_at", "business_date"),
         Index("idx_wx_run_app_finish", "appid", "finished_at", "business_date"),
         Index("idx_wx_run_status", "appid", "status", "business_date"),
+        Index("idx_wx_run_notify", "notify_at", "appid"),
+        Index("idx_wx_run_retry", "retry_at", "appid"),
         _table_args("微信小程序订单上报任务执行记录。AppID 和业务日期组成计划自然主键")
     )
 

@@ -94,6 +94,8 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
         return error("VALIDATION_ERROR", "请检查小程序登记信息和凭据", 422)
     if operation == 'wechat_settings_update':
         return error("VALIDATION_ERROR", "请检查小程序设置和凭据格式", 422)
+    if operation == 'wechat_webhook_update':
+        return error("VALIDATION_ERROR", "请检查 HTTPS Webhook 地址和签名密钥格式", 422)
     if operation in {
         'tencent_account_create', 'tencent_account_update', 'tencent_account_validate',
     }:

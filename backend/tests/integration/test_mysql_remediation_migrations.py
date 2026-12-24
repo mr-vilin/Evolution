@@ -51,6 +51,109 @@ def test_wechat_downgrade_preflights_data_before_altering_schema(migration_datab
     assert check_schema(engine)['errors'] == []
 
 
+def test_shipping_retry_migration_never_queues_old_failures(migration_database):
+    engine, config = migration_database
+    previous = '0038_wechat_notifications'
+    command.upgrade(config, previous)
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO wechat_shipping_run (appid,business_date,started_at,status,inputs) "
+                        "VALUES ('wx1234567890abcdef','2026-01-01',UTC_TIMESTAMP(),'failed',JSON_OBJECT())"))
+    before = schema_snapshot(engine)
+    command.upgrade(config, 'head')
+    assert check_schema(engine)['errors'] == []
+    with engine.begin() as db:
+        assert tuple(db.execute(text("SELECT status,retry_at,executions FROM wechat_shipping_run")).one()) == (
+            'failed', None, None)
+        db.execute(text("UPDATE wechat_shipping_run SET executions=JSON_ARRAY()"))
+    with pytest.raises(RuntimeError, match="WECHAT_SHIPPING_RETRY_HISTORY_IN_USE"):
+        command.downgrade(config, previous)
+    with engine.begin() as db:
+        db.execute(text("UPDATE wechat_shipping_run SET executions=NULL"))
+    command.downgrade(config, previous)
+    assert schema_snapshot(engine) == before
+
+
+def test_shipping_retry_mysql_claim_and_manual_request_race(migration_database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, time, timedelta
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.persistence.models import DatasetState, WechatMiniProgram, WechatShippingRun
+    from app.wechat import router, worker
+    from app.wechat.client import WechatError
+
+    engine, config = migration_database
+    command.upgrade(config, 'head')
+    sessions = session_factory(engine)
+    now = datetime(2026, 12, 23, 2)
+    appid = 'wx1234567890abcdef'
+    with sessions.begin() as db:
+        db.get(DatasetState, 1).initialization_status = 'complete'
+        db.add(WechatMiniProgram(appid=appid, name='演练', token_mode='secret', credential_ciphertext='fixture',
+                                 is_orders_enabled=True, shipping_time=time(10), item_description='物料',
+                                 schedule_updated_at=now - timedelta(days=1)))
+
+    calls = []
+
+    def pending():
+        calls.append(1)
+        if len(calls) == 1:
+            raise WechatError('WECHAT_NETWORK_ERROR', '模拟网络超时')
+        return []
+
+    monkeypatch.setattr(worker, 'client_for', lambda *args: SimpleNamespace(pending_orders=pending))
+    monkeypatch.setattr(router, 'utcnow', lambda: now)
+    shipping = worker.ShippingWorker(sessions, None, now=lambda: now)
+    shipping.run_once()
+    with sessions() as db:
+        run = db.get(WechatShippingRun, (appid, now.date()))
+        assert run.retry_at == now + timedelta(minutes=15)
+        revision = len(run.executions)
+
+    def submit(index):
+        try:
+            router.retry_shipping(appid, now.date(), router.RetryShipping(revision=revision),
+                                  SimpleNamespace(state=SimpleNamespace(wechat_request_id=f'test-{index}')),
+                                  SimpleNamespace(open_id='fixture'), SimpleNamespace(sessions=sessions))
+            return 202
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, range(2))) == [202, 409]
+        list(pool.map(lambda _: shipping.run_once(), range(2)))
+    with sessions() as db:
+        run = db.get(WechatShippingRun, (appid, now.date()))
+        assert run.status == 'succeeded' and run.retry_at is None and len(calls) == 2
+
+
+def test_wechat_notification_migration_preserves_existing_program_and_guards_config(migration_database):
+    engine, config = migration_database
+    previous = '0037_employee_departure'
+    command.upgrade(config, previous)
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO wechat_miniprogram (appid, name, token_mode, credential_ciphertext, schedule_updated_at) "
+            "VALUES ('wx1234567890abcdef', '已有小程序', 'secret', 'fixture', UTC_TIMESTAMP())"
+        ))
+    before = schema_snapshot(engine)
+    command.upgrade(config, 'head')
+    assert check_schema(engine)['errors'] == []
+    with engine.begin() as connection:
+        row = connection.execute(text(
+            "SELECT quick_threshold, real_time_threshold, quota_alerts, quota_check_at FROM wechat_miniprogram"
+        )).one()
+        assert tuple(row) == (None, None, None, None)
+        connection.execute(text("UPDATE wechat_miniprogram SET quick_threshold=10 WHERE appid='wx1234567890abcdef'"))
+    with pytest.raises(RuntimeError, match='WECHAT_NOTIFICATION_SETTINGS_IN_USE'):
+        command.downgrade(config, previous)
+    assert database_ready(engine)['schema'] == 'ready'
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE wechat_miniprogram SET quick_threshold=NULL WHERE appid='wx1234567890abcdef'"))
+    command.downgrade(config, previous)
+    assert schema_snapshot(engine) == before
+
+
 @pytest.mark.parametrize('checkpoint', ['ADD COLUMN token_digest', 'MODIFY token_digest', 'CREATE UNIQUE INDEX'])
 def test_mysql_session_migration_retry_revokes_old_tokens(migration_database, checkpoint):
     from datetime import datetime
