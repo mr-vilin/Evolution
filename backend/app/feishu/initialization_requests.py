@@ -1,4 +1,4 @@
-"""初始化 worker 专用的飞书读取策略，同一页的每次尝试共用截止时间。"""
+"""初始化 worker 的飞书读取策略及普通同步共用的响应分类、退避与脱敏工具。"""
 import asyncio
 import json
 import logging
@@ -95,6 +95,18 @@ def decode_response(response):
     raise FeishuRequestFailure('FEISHU_API_ERROR', '接口拒绝请求', **fields)
 
 
+def transport_failure(exc):
+    transient = isinstance(exc, (httpx.TimeoutException, httpx.NetworkError,
+                                 httpx.RemoteProtocolError, TimeoutError))
+    reason = '请求超时' if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else '网络连接异常'
+    return FeishuRequestFailure('FEISHU_UNAVAILABLE', reason, transient, exception_type=type(exc).__name__)
+
+
+def retry_delay(failure, attempt):
+    delay = failure.fields.get('retry_after_s')
+    return delay if delay is not None else 2 ** (attempt - 1) + random.uniform(0, 0.25)
+
+
 @contextmanager
 def suppress_transport_logs():
     # HTTPX 请求行包含完整 URL，httpcore 调试事件也可能带有报头。仅过滤当前采集线程。
@@ -162,17 +174,11 @@ class InitializationRequests:
             except FeishuRequestFailure as exc:
                 failure = exc
             except (httpx.HTTPError, TimeoutError) as exc:
-                transient = isinstance(exc, (httpx.TimeoutException, httpx.NetworkError,
-                                             httpx.RemoteProtocolError, TimeoutError))
-                reason = '请求超时' if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else '网络连接异常'
-                failure = FeishuRequestFailure('FEISHU_UNAVAILABLE', reason, transient,
-                                               exception_type=type(exc).__name__)
+                failure = transport_failure(exc)
             failure.fields.update(job_id=self.job_id, method=method, operation=operation,
                                   endpoint=OPERATIONS[operation][1], attempt=attempt,
                                   elapsed_ms=round((time.monotonic() - started) * 1000))
-            delay = failure.fields.get('retry_after_s')
-            if delay is None:
-                delay = 2 ** (attempt - 1) + random.uniform(0, 0.25)
+            delay = retry_delay(failure, attempt)
             if not failure.retryable or attempt == MAX_ATTEMPTS or delay >= deadline - time.monotonic():
                 break
             logger.warning('feishu.request_retry %s', json.dumps({**failure.fields, 'delay_s': delay}))

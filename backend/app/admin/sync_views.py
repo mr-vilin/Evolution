@@ -7,6 +7,7 @@ from sqlalchemy import func, literal, select, union, union_all
 
 from app.persistence.models import ChangeLog, Department, Employee, LoginIdentity, PendingFact, SyncJob, SyncJobDetail, SystemSetting
 from app.sync.change_records import historical_object_name, visible_record_ids
+from app.sync.collector import object_error_message
 from app.directory.mobile_visibility import protect_employee_history
 from app.web import utc_datetime
 
@@ -172,7 +173,9 @@ def _job_result_rows(db, job, object_type=None, *, include_raw=False):
         yield {'id': detail.id, 'object_type': detail.object_type, 'object_id': detail.object_id,
                'object_name': (detail.object_name or '').strip() or historical_object_name(logs),
                'status': detail.status, 'action': action,
-               'error_code': detail.error_code, 'error_message': detail.error_message,
+               'error_code': detail.error_code,
+               'error_message': (object_error_message(detail.object_type, detail.error_code, detail.error_message)
+                                 if detail.status == 'failed' and detail.object_type == 'employee' else detail.error_message),
                'attempt': detail.attempt, 'started_at': utc_datetime(detail.started_at),
                'finished_at': utc_datetime(detail.finished_at), 'change_log_id': detail.change_log_id,
                **_record_fields(detail.object_type, detail.status, logs, include_raw)}

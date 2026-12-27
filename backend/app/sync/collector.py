@@ -7,6 +7,33 @@ from datetime import datetime,timezone
 from urllib.parse import urlsplit
 
 from app.feishu.initialization_requests import FeishuRequestFailure
+from app.feishu.sync_diagnostics import UserDetailFailure
+
+
+GENERIC_VALIDATION_MESSAGE = '必填字段或关系未通过校验'
+EMPLOYEE_ERRORS = {
+    'FEISHU_UNAVAILABLE': '读取飞书员工详情时请求异常，未取得有效响应',
+    'FEISHU_API_ERROR': '飞书接口拒绝请求，请检查应用配置和通讯录范围',
+    'FEISHU_PERMISSION_REQUIRED': '缺少飞书接口权限，请检查通讯录授权',
+    'FEISHU_TOKEN_MISSING': '未能获取飞书访问令牌',
+    'FEISHU_DETAIL_MISSING': '飞书响应缺少员工详情',
+    'FEISHU_ID_MISMATCH': '飞书返回的员工标识与请求不一致',
+    'FEISHU_NAME_UNREADABLE': '员工姓名缺失或格式异常',
+    'FEISHU_STATUS_UNREADABLE': '无法确认员工的离职或退出状态',
+    'FEISHU_MEMBERSHIP_UNREADABLE': '无法读取员工的部门归属',
+    'DEPARTMENT_RELATION_UNREADABLE': '员工关联的部门尚未核实',
+    'PRIMARY_DEPARTMENT_INVALID': '主部门缺失、不唯一或不在员工所属部门中',
+    'MOBILE_EMPTY': '员工手机号为空',
+    'MOBILE_INVALID': '员工手机号格式异常',
+}
+
+
+def object_error_message(kind, reason, message=None):
+    if message and message != GENERIC_VALIDATION_MESSAGE:
+        return message
+    if kind == 'employee' and reason:
+        return '，'.join(EMPLOYEE_ERRORS.get(code, GENERIC_VALIDATION_MESSAGE) for code in reason.split(','))
+    return GENERIC_VALIDATION_MESSAGE
 
 
 @dataclass
@@ -22,6 +49,7 @@ class Candidate:
     detail_keys: dict | None = None
     unavailable_mobiles: dict[str, str] = field(default_factory=dict)
     unavailable_emails: dict[str, str] = field(default_factory=dict)
+    pending_messages: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def _custom_value(raw, field_id, allow_text=False):
@@ -335,6 +363,8 @@ class Collector:
                 if email is None:
                     result.unavailable_emails[identifier] = state
             result.pending.append(("employee", identifier))
+            if isinstance(exc, UserDetailFailure):
+                result.pending_messages[('employee', identifier)] = exc.message
             result.pending_reasons[('employee', identifier)] = str(exc) if str(exc).startswith('FEISHU_') else 'FEISHU_REQUIRED_FIELD_INVALID'
 
     def _ancestors(self, result):
