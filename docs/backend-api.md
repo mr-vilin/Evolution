@@ -79,6 +79,17 @@
 
 worker 通过 `SqlSyncJobRepository.claim_next()` 认领任务；全局租约、任务租约世代与发布事务防止过期 worker 覆盖数据。失败采集最多自动执行五次，间隔从 30 秒开始指数退避；达到上限后可由管理接口重试。所有全量任务均回查旧对象，子树任务也回查先前子树内已移动对象；缺失或不可读的详情保留旧事实并标记 `pending_verification`，不猜测离职或删除。
 
+#### 员工详情重试与失败排查
+
+全量同步、全量校准、子树同步和飞书事件回查读取 `GET contact/v3/users/{user_id}` 时，每名员工最多请求 3 次（首次加 2 次重试）。单人重试不增加任务的 `retry_count`，同一员工在本轮任务中只统计一个最终结果。初始化继续使用独立的请求策略。登录、令牌获取和其他写操作不套用单人重试。
+
+- 超时、网络错误、远端协议错误、HTTP 429、飞书 99991400 以及 HTTP 500、502、503、504 可重试。无等待提示时按 1 秒、2 秒退避，分别追加 0 至 250 毫秒随机延迟。同时收到 `Retry-After` 与 `X-Ogw-Ratelimit-Reset` 时采用较长值。
+- 同一人从首次请求开始有 60 秒的重试预算。HTTPX 各阶段超时不超过 20 秒，按剩余预算缩短。等待时间不足、预算耗尽或执行租约失效时停止追加请求。权限不足、额度耗尽、其他业务拒绝、响应格式或员工标识异常均不重试。
+- 在同步任务详情中选择「成员」，清空默认的「有变化」筛选，再选择处理结果「失败」，查看处理结果旁的错误提示。详情请求失败时，`error_message` 提供原因、实际请求次数和诊断编号，有响应时附 HTTP 状态和可用的飞书错误码。历史记录若只有通用校验文案，按已知错误码解释，不补写历史请求状态或次数。
+- 管理员可查询 `GET /admin/api/change-logs?object_type=feishu_request&job_id={job_id}`，加 `object_id={诊断编号}` 可查看一次读取的各次尝试。按 `meta.next_cursor` 翻页。普通同步的其他飞书请求失败也会记录，事件回查在数据库中按 `change_log.event_id` 关联。
+- 诊断存入现有 `change_log`，来源为 `worker`。同一次读取共用随机 `trace_id`，`after.attempt` 表示任务或事件轮次，`after.request_attempt` 表示单次读取内的请求序号。`outcome` 为 `retry`（失败后计划重试）、`failed`（请求最终失败）或 `recovered`（重试取得有效详情）。首次成功不写诊断。请求恢复后仍需通过员工字段和关系校验。
+- 按 UTC 时间、接口模板、耗时、异常类型、HTTP 状态、飞书码、`request_id` 和 `log_id` 排查。无响应时相应字段为空。诊断不保存真实员工 URL、员工资料、令牌或原始报文，不计入组织变更和业务数据版本。保留同一数据库更换应用容器即可继续查询，无需新表或挂载目录。诊断使用独立事务，写入失败时运行日志记录 `feishu.diagnostic_write_failed` 和诊断编号，可能缺少持久记录，不因此重放业务。
+
 - `GET /admin/api/sync/events?status=&limit=&cursor=`：事件可见性接口，返回 `event_id/event_type/object_id/status/attempts/received_at/error_code`，不返回原始载荷。事件按 ID 稳定分页。管理端页码模式使用 page（从 1 开始）和 limit，支持 event_type、status、keyword（事件或对象 ID 前缀）、received_after、received_before（含时区）以及 sort=asc|desc（默认 desc），按接收时间和事件 ID 稳定排序，返回 meta.total_count。页码与 cursor 互斥。
 - 列表另支持 `object_type=employee|department` 和精确匹配的 `object_id`，总数按事件 ID 统计。
   - `keyword` 同时支持按「对象」列的当前成员姓名或部门名称做包含匹配。页码和游标模式均先筛选再分页，保留事件 ID 和对象 ID 前缀匹配。关键词去除首尾空白，`%` 和 `_` 按普通字符处理。

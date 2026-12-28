@@ -111,7 +111,8 @@ class Worker:
                 previous_departments,previous_users=self._previous_scope(root)
                 candidate = self._staged_candidate(job)
                 if candidate is None:
-                    with sync_diagnostics(job.id, job.attempt):
+                    with sync_diagnostics(job.id, job.attempt, check_lease=self._check_retry_lease,
+                                          persist=self._save_diagnostic):
                         candidate = self.collector.collect(root, previous_departments=previous_departments,
                                                            previous_users=previous_users)
                     self._stage_candidate(job.id, candidate)
@@ -143,10 +144,13 @@ class Worker:
                 revision = self.publisher.publish(None, **ownership)
                 if revision is None:
                     return True
-                if event.event_type == 'contact.scope.updated_v3':
-                    candidate = self.collector.collect()
-                else:
-                    candidate = self.collector.event(event.event_type, event.object_id)
+                with sync_diagnostics(None, event.attempts + 1,
+                                      check_lease=lambda: self._check_retry_lease(event.event_id),
+                                      persist=lambda record: self._save_diagnostic(record, event.event_id)):
+                    if event.event_type == 'contact.scope.updated_v3':
+                        candidate = self.collector.collect()
+                    else:
+                        candidate = self.collector.event(event.event_type, event.object_id)
                 self.publisher.publish(candidate, expected_revision=revision, **ownership)
             except PublicationChanged:
                 logging.getLogger(__name__).info('contact.event_retry event_id=%s reason=publication_changed', event.event_id)
@@ -157,15 +161,28 @@ class Worker:
             return True
         return False
 
-    def _check_retry_lease(self):
-        job_id, generation = self.current_job
+    def _save_diagnostic(self, record, event_id=None):
+        # 独立短事务保留失败尝试，排除在组织变更、对象计数和数据版本之外。
+        with self.sessions.begin() as db:
+            db.add(ChangeLog(object_type='feishu_request', object_id=record['trace_id'],
+                             source='worker', actor='sync', job_id=record['job_id'], event_id=event_id,
+                             after_data=record, committed_at=utcnow()))
+
+    def _check_retry_lease(self, event_id=None):
         now = utcnow()
         with self.sessions() as db:
             worker = db.get(WorkerLease, 1)
-            job = db.get(SyncJob, job_id)
             if (not worker or worker.owner != self.owner or worker.generation != self.generation
-                    or not worker.expires_at or worker.expires_at <= now
-                    or not job or job.status != 'running' or job.lease_generation != generation
+                    or not worker.expires_at or worker.expires_at <= now):
+                raise ValueError('STALE_LEASE')
+            if event_id is not None:
+                event = db.get(EventInbox, event_id)
+                if not event or event.status != 'queued':
+                    raise ValueError('STALE_LEASE')
+                return
+            job_id, generation = self.current_job
+            job = db.get(SyncJob, job_id)
+            if (not job or job.status != 'running' or job.lease_generation != generation
                     or not job.lease_expires_at or job.lease_expires_at <= now):
                 raise ValueError('STALE_LEASE')
 
@@ -203,6 +220,8 @@ class Worker:
                     db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data=value))
             for kind, identifier in candidate.pending:
                 data = {'pending': True, 'reason': candidate.pending_reasons.get((kind, identifier))}
+                if (kind, identifier) in candidate.pending_messages:
+                    data['message'] = candidate.pending_messages[(kind, identifier)]
                 if kind == 'employee' and identifier in candidate.unavailable_mobiles:
                     data['mobile_readability'] = candidate.unavailable_mobiles[identifier]
                 if kind == 'employee' and identifier in candidate.unavailable_emails:
@@ -225,6 +244,8 @@ class Worker:
                     result.unavailable_emails[row.source_id] = row.normalized_data['enterprise_email_readability']
                 if row.normalized_data.get('reason'):
                     result.pending_reasons[(row.object_type, row.source_id)] = row.normalized_data['reason']
+                if row.normalized_data.get('message'):
+                    result.pending_messages[(row.object_type, row.source_id)] = row.normalized_data['message']
             elif row.object_type == 'department':
                 department = dict(row.normalized_data)
                 if 'is_virtual_root' in department:

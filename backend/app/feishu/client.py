@@ -34,6 +34,10 @@ class FeishuClient:
             client.initialization_requests = requests
             yield client
 
+    def _send(self, method, path, token, **kwargs):
+        headers = {'Authorization': 'Bearer ' + token} if token else {}
+        return self.http.request(method, 'https://open.feishu.cn/open-apis/' + path, headers=headers, **kwargs)
+
     def _request(self, method, path, token=None, *, operation=None, **kwargs):
         if operation and self.initialization_requests:
             return self.initialization_requests.request(operation, method, path, token, **kwargs)
@@ -41,7 +45,7 @@ class FeishuClient:
         started = time.monotonic()
         response = None
         try:
-            response = self.http.request(method, 'https://open.feishu.cn/open-apis/' + path, headers={'Authorization': 'Bearer ' + token} if token else {}, **kwargs)
+            response = self._send(method, path, token, **kwargs)
             response.raise_for_status()
             payload = response.json()
         except httpx.HTTPStatusError as exc:
@@ -138,9 +142,15 @@ class FeishuClient:
             query['page_token'] = token
 
     def detail(self, kind, identifier):
-        path = 'users' if kind == 'user' else 'departments'
-        payload = self._request('GET', f'contact/v3/{path}/{quote(identifier, safe="")}', self._token('tenant'),
-                                operation=kind, params={'user_id_type': 'user_id', 'department_id_type': 'open_department_id'})
+        resource = 'users' if kind == 'user' else 'departments'
+        path = f'contact/v3/{resource}/{quote(identifier, safe="")}'
+        params = {'user_id_type': 'user_id', 'department_id_type': 'open_department_id'}
+        token = self._token('tenant')
+        diagnostics = current_sync.get()
+        if kind == 'user' and diagnostics and diagnostics.check_lease and not self.initialization_requests:
+            return diagnostics.read_user(
+                lambda timeout: self._send('GET', path, token, params=params, timeout=timeout), identifier)
+        payload = self._request('GET', path, token, operation=kind, params=params)
         data = payload['data'].get(kind) if isinstance(payload.get('data'), dict) else None
         if not isinstance(data, dict):
             raise self._invalid_response('FEISHU_DETAIL_MISSING', '响应缺少详情')

@@ -8,6 +8,7 @@ from app.persistence.deletion import delete_checked
 from app.directory.departures import capture_departures
 from app.stores.service import StoreAdminService
 from app.capabilities.receipts import ReceiptRepository
+from app.sync.collector import object_error_message
 from app.sync.event_publication import event_update, milliseconds, preserve_detail_fields, remember_event
 
 
@@ -109,7 +110,8 @@ class Publisher:
                 model = Department if kind == 'department' else Employee
                 row = db.get(model, identifier)
                 reason = candidate.pending_reasons.get((kind, identifier), 'PENDING_VERIFICATION')
-                self._record_detail(db, job_id, kind, identifier, getattr(row, 'name', None), 'failed', now, reason, '必填字段或关系未通过校验')
+                message = object_error_message(kind, reason, candidate.pending_messages.get((kind, identifier)))
+                self._record_detail(db, job_id, kind, identifier, getattr(row, 'name', None), 'failed', now, reason, message)
                 if row is not None and row.sync_quality != 'pending_verification':
                     self._log(db, kind, identifier, {'sync_quality': row.sync_quality}, {'sync_quality': 'pending_verification'}, job_id, now)
                     row.sync_quality = 'pending_verification'; changes += 1
@@ -184,8 +186,8 @@ class Publisher:
                 model = Department if kind == 'department' else Employee
                 row = db.get(model, identifier)
                 reason = candidate.pending_reasons.get((kind, identifier), 'PENDING_VERIFICATION')
-                self._record_detail(db, job_id, kind, identifier, getattr(row, 'name', None),
-                                    'failed', now, reason, '必填字段或关系未通过校验')
+                message = object_error_message(kind, reason, candidate.pending_messages.get((kind, identifier)))
+                self._record_detail(db, job_id, kind, identifier, getattr(row, 'name', None), 'failed', now, reason, message)
                 if row is not None and row.sync_quality != 'pending_verification':
                     self._log(db, kind, identifier, {'sync_quality': row.sync_quality}, {'sync_quality': 'pending_verification'}, job_id, now)
                     row.sync_quality = 'pending_verification'

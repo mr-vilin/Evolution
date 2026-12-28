@@ -171,6 +171,8 @@ it('筛选失败时回到第一页并保留有变化，刷新保留两个条件'
     requests.push(params);
     const failed = params.get('status') === 'failed';
     return Response.json({ data: [{ object_type: 'employee', object_id: 'u', object_name: failed ? '失败成员' : '普通成员',
+      error_code: failed ? 'FEISHU_UNAVAILABLE' : null,
+      error_message: failed ? '读取飞书员工详情失败（飞书服务暂时异常，HTTP 503），共尝试 3 次。诊断编号 test123' : null,
       status: failed ? 'failed' : 'succeeded' }], meta: { page: Number(params.get('page')), total: failed ? 1 : 21 } });
   });
   setup('/sync/jobs/filter');
@@ -181,6 +183,8 @@ it('筛选失败时回到第一页并保留有变化，刷新保留两个条件'
   await user.click(screen.getByLabelText('处理结果'));
   await user.click(screen.getByText('失败', { selector: '.ant-select-item-option-content' }));
   expect(await screen.findByText('失败成员')).toBeTruthy();
+  fireEvent.focus(screen.getByLabelText('查看错误信息'));
+  expect(await screen.findByText(/HTTP 503.*共尝试 3 次.*诊断编号 test123.*FEISHU_UNAVAILABLE/)).toBeTruthy();
   expect(requests.at(-1)?.get('page')).toBe('1');
   expect(requests.at(-1)?.get('change_type')).toBe('changed');
   expect(screen.getByText('有变化')).toBeTruthy();
