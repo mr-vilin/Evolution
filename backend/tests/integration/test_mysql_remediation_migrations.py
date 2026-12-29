@@ -114,6 +114,17 @@ def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
         '微信小程序管理接口调用审计。UUID 是服务端生成的审计事件标识'
     )
 
+    # 正式库等已对齐的 0039 只应推进版本，禁止重写表或列。
+    def reject_ddl(conn, cursor, statement, parameters, context, executemany):
+        assert not statement.lstrip().upper().startswith('ALTER TABLE')
+
+    event.listen(type(engine), 'before_cursor_execute', reject_ddl)
+    try:
+        command.upgrade(config, 'head')
+    finally:
+        event.remove(type(engine), 'before_cursor_execute', reject_ddl)
+    assert check_schema(engine)['errors'] == []
+
 
 def test_shipping_retry_mysql_claim_and_manual_request_race(migration_database, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor

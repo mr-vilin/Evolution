@@ -72,17 +72,21 @@ def _assert_expected_comments(connection) -> tuple[dict, dict]:
             raise RuntimeError("WECHAT_COMMENT_UNEXPECTED_TABLE: " + table)
 
     column_rows = connection.execute(sa.text(
-        "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT "
+        "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA "
         "FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA = DATABASE() "
         "AND ((TABLE_NAME = 'wechat_api_call' AND COLUMN_NAME = 'status_code') "
         "OR (TABLE_NAME = 'wechat_shipping_run' AND COLUMN_NAME IN "
         "('processed', 'succeeded', 'failed', 'unconfirmed')))"
     )).mappings()
-    actual_columns = {
-        (row["TABLE_NAME"], row["COLUMN_NAME"]): row["COLUMN_COMMENT"] or ""
-        for row in column_rows
-    }
+    actual_columns = {}
+    for row in column_rows:
+        key = (row["TABLE_NAME"], row["COLUMN_NAME"])
+        expected = ("YES", None) if key[1] == "status_code" else ("NO", "0")
+        if (row["COLUMN_TYPE"].lower() != "int unsigned" or row["EXTRA"]
+                or (row["IS_NULLABLE"], row["COLUMN_DEFAULT"]) != expected):
+            raise RuntimeError("WECHAT_COMMENT_UNEXPECTED_DEFINITION: " + ".".join(key))
+        actual_columns[key] = row["COLUMN_COMMENT"] or ""
     for key, (old, new) in COLUMN_COMMENTS.items():
         if actual_columns.get(key) not in (old, new):
             raise RuntimeError("WECHAT_COMMENT_UNEXPECTED_COLUMN: " + ".".join(key))
