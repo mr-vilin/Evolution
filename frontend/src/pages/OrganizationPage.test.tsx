@@ -19,7 +19,7 @@ it('仅标记有效门店主负责人，按当前门店区分兼任人员并保�
     { id: 'u5', name: '李冬', account_status: { is_resigned: true }, departments: [{ ...first, leader_user_id: 'u5' }] },
   ];
   vi.stubGlobal('fetch', async (url: string) => {
-    if (url.includes('/organization/departments')) return envelope([first, second]);
+    if (url.includes('/organization/departments')) return envelope([first, second, { ...department, leader_user_id: 'u3' }]);
     if (url.includes('/organization/summary')) return envelope({ department_id: new URL(url, 'http://local').searchParams.get('department_id'), member_count: members.length });
     if (url.includes('/organization/employees')) return envelope(members, { total_count: members.length });
     throw new Error(url);
@@ -30,6 +30,7 @@ it('仅标记有效门店主负责人，按当前门店区分兼任人员并保�
   const labels = await screen.findAllByText('门店负责人');
   expect(labels.map(label => label.closest('td')?.querySelector('.employee-name')?.textContent)).toEqual(['张晴', '陈月']);
   expect(labels[0].classList.contains('ant-tag-purple')).toBe(true);
+  expect(screen.getByText('部门负责人').closest('td')?.textContent).toContain('赵云');
   const copy = screen.getByLabelText('复制张晴的用户ID');
   expect(copy.closest('td')?.contains(labels[0])).toBe(true);
   expect(copy.compareDocumentPosition(labels[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -38,6 +39,10 @@ it('仅标记有效门店主负责人，按当前门店区分兼任人员并保�
   fireEvent.click(screen.getByText('东街店'));
   await screen.findByLabelText('查看部门详情');
   expect((await screen.findByText('门店负责人')).closest('td')?.textContent).toContain('张晴');
+  expect(screen.queryByText('部门负责人')).toBeNull();
+  fireEvent.click(screen.getByText('总部'));
+  await waitFor(() => expect(screen.queryByText('门店负责人')).toBeNull());
+  expect((await screen.findByText('部门负责人')).closest('td')?.textContent).toContain('赵云');
 });
 
 it('离职成员用前置原标签展示快照，缺失时不借用当前资料，详情展示来源和检测时间', async () => {
