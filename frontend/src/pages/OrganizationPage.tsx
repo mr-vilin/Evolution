@@ -37,6 +37,13 @@ const accountOptions = [
   { label: '全部账号状态', value: 'all' }, { label: '已激活', value: 'activated' }, { label: '未激活', value: 'unactivated' },
   { label: '已暂停', value: 'frozen' }, { label: '未加入', value: 'unjoin' }, { label: '状态未知', value: 'unknown' },
 ];
+function isStoreLeader(employee: Employee, current?: Department) {
+  if (employee.account_status?.is_resigned) return false;
+  if (current?.is_store) return current.status === 'active' && current.leader_user_id === employee.id;
+  return employee.departments?.some(department =>
+    department.is_store && department.status === 'active' && department.leader_user_id === employee.id);
+}
+
 export function OrganizationPage() {
   const { message } = App.useApp();
   const { token } = theme.useToken();
@@ -90,7 +97,7 @@ export function OrganizationPage() {
     setStatusView(current => current === value ? 'none' : value);
     setSelected('0'); setAccountStatus('all'); setMemberChoice(undefined); setKeyword(''); setMemberScopeOpen(false);
   }
-  const { position, table, bodyHeight, mode, stickyTop, nameWidth, actionWidth, fixActions } = useOrganizationTableLayout(people.data.length, Boolean(people.loading || people.error || people.cursor));
+  const { position, table, bodyHeight, mode, stickyTop, narrow, nameWidth, actionWidth, fixActions } = useOrganizationTableLayout(people.data.length, Boolean(people.loading || people.error || people.cursor));
   useEffect(() => {
     const body = table.current?.querySelector('.ant-table-body');
     if (body) body.scrollTop = 0;
@@ -255,8 +262,13 @@ export function OrganizationPage() {
               scroll={{ x: nameWidth + 1336 + actionWidth, y: bodyHeight }} onScroll={event => {
             const element = event.currentTarget; if (element.scrollHeight - element.scrollTop - element.clientHeight < 100 && people.cursor && !people.loading && !people.error) void people.more();
           }} columns={[
-              { title: '姓名', dataIndex: 'name', width: nameWidth, fixed: 'left', render: (_, row) => <div className="employee-name-cell">
-                <EmployeeIdentity name={row.name} avatar={row.avatar_url} onClick={() => setEmployeeId(row.id)} /><CopyUserId employee={row} /></div> },
+              { title: '姓名', dataIndex: 'name', width: nameWidth, fixed: 'left', render: (_, row) => <div className="org-member-name" data-narrow={narrow}>
+                <div className="employee-name-cell">
+                  <EmployeeIdentity name={row.name} avatar={row.avatar_url} onClick={() => setEmployeeId(row.id)} />
+                  <CopyUserId employee={row} />
+                </div>
+                {isStoreLeader(row, current) && <Tag color="purple">门店负责人</Tag>}
+              </div> },
               { key: 'account-status', title: '账号状态', width: 160, render: (_, row) => <EmployeeAccountStatus employee={row} /> },
               { key: 'mobile', title: '手机号码', width: 180, render: (_, row) => <EmployeeMobile value={contactLabel(row, 'mobile')} /> },
               { key: 'leader', title: '直属上级', width: 180, render: (_, row) => {

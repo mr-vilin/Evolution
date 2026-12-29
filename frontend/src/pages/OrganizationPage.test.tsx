@@ -8,6 +8,38 @@ const department = { id: 'a', parent_id: '0', name: '总部', path: ['组织', '
 const envelope = (data: unknown, meta = {}) => Response.json({ data, meta: { dataset_epoch: 'e', data_version: 1, next_cursor: null, ...meta } });
 beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => vi.unstubAllGlobals());
+it('仅标记有效门店主负责人，按当前门店区分兼任人员并保留用户 ID 复制', async () => {
+  const first = { ...department, id: 's1', name: '东街店', is_store: true, leader_user_id: 'u1' };
+  const second = { ...first, id: 's2', name: '西街店', leader_user_id: 'u2' };
+  const members = [
+    { id: 'u1', user_id: 'u1', name: '张晴', departments: [first, { ...first, id: 's3' }] },
+    { id: 'u2', name: '陈月', departments: [first, second] },
+    { id: 'u3', name: '赵云', job_title: '负责人', departments: [first, { ...department, leader_user_id: 'u3' }] },
+    { id: 'u4', name: '王林', job_title: '店长', departments: [{ ...first, status: 'inactive', leader_user_id: 'u4' }] },
+    { id: 'u5', name: '李冬', account_status: { is_resigned: true }, departments: [{ ...first, leader_user_id: 'u5' }] },
+  ];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('/organization/departments')) return envelope([first, second]);
+    if (url.includes('/organization/summary')) return envelope({ department_id: new URL(url, 'http://local').searchParams.get('department_id'), member_count: members.length });
+    if (url.includes('/organization/employees')) return envelope(members, { total_count: members.length });
+    throw new Error(url);
+  });
+  userEvent.setup();
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  render(<App><MemoryRouter><OrganizationPage /></MemoryRouter></App>);
+  const labels = await screen.findAllByText('门店负责人');
+  expect(labels.map(label => label.closest('td')?.querySelector('.employee-name')?.textContent)).toEqual(['张晴', '陈月']);
+  expect(labels[0].classList.contains('ant-tag-purple')).toBe(true);
+  const copy = screen.getByLabelText('复制张晴的用户ID');
+  expect(copy.closest('td')?.contains(labels[0])).toBe(true);
+  expect(copy.compareDocumentPosition(labels[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(copy);
+  expect(write).toHaveBeenCalledWith('u1');
+  fireEvent.click(screen.getByText('东街店'));
+  await screen.findByLabelText('查看部门详情');
+  expect((await screen.findByText('门店负责人')).closest('td')?.textContent).toContain('张晴');
+});
+
 it('离职成员用前置原标签展示快照，缺失时不借用当前资料，详情展示来源和检测时间', async () => {
   const departed = { id: 'u', name: '离职成员', account_status: { is_resigned: true }, job_title: '现职务',
     departments: [department], primary_department_id: 'a', leader_name: '当前上级', departure: { primary_department_id: 'c', job_title: '店长', leader_name: '离职前上级',
