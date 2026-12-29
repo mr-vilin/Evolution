@@ -15,7 +15,7 @@ def upgrade():
     op.create_index("idx_wx_run_retry", "wechat_shipping_run", ["retry_at", "appid"])
 
 
-def downgrade():
+def check_downgrade(source_revision):
     if op.get_context().as_sql:
         raise RuntimeError("WECHAT_RETRY_DOWNGRADE_REQUIRES_ONLINE_CHECK")
     if op.get_bind().scalar(sa.text(
@@ -23,9 +23,13 @@ def downgrade():
     )):
         raise RuntimeError("WECHAT_SHIPPING_RETRY_HISTORY_IN_USE")
     scripts = ScriptDirectory.from_config(context.config)
-    steps = scripts.iterate_revisions(revision, context.get_revision_argument(), select_for_downgrade=True)
+    steps = scripts.iterate_revisions(source_revision, context.get_revision_argument(), select_for_downgrade=True)
     if any(step.revision == down_revision for step in steps):
-        scripts.get_revision(down_revision).module.check_downgrade(revision)
+        scripts.get_revision(down_revision).module.check_downgrade(source_revision)
+
+
+def downgrade():
+    check_downgrade(revision)
     op.drop_index("idx_wx_run_retry", table_name="wechat_shipping_run")
     op.drop_column("wechat_shipping_run", "executions")
     op.drop_column("wechat_shipping_run", "retry_at")

@@ -73,6 +73,48 @@ def test_shipping_retry_migration_never_queues_old_failures(migration_database):
     assert schema_snapshot(engine) == before
 
 
+def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
+    engine, config = migration_database
+    command.upgrade(config, '0039_wechat_shipping_retry')
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE wechat_api_call COMMENT = '微信小程序管理接口调用审计'"))
+        connection.execute(text("ALTER TABLE wechat_miniprogram COMMENT = '微信小程序登记'"))
+        connection.execute(text("ALTER TABLE wechat_shipping_attempt COMMENT = '微信小程序逐单上报回查凭据'"))
+        connection.execute(text("ALTER TABLE wechat_shipping_run COMMENT = '微信小程序订单上报任务执行记录'"))
+        connection.execute(text(
+            "ALTER TABLE wechat_api_call MODIFY COLUMN status_code INT UNSIGNED NULL COMMENT ''"
+        ))
+        for column in ('processed', 'succeeded', 'failed', 'unconfirmed'):
+            connection.execute(text(
+                f"ALTER TABLE wechat_shipping_run MODIFY COLUMN {column} INT UNSIGNED NOT NULL DEFAULT 0 COMMENT ''"
+            ))
+    assert check_schema(engine)['errors'] == [
+        'schema.version',
+        'wechat_api_call.comment',
+        'wechat_api_call.status_code.comment',
+        'wechat_miniprogram.comment',
+        'wechat_shipping_attempt.comment',
+        'wechat_shipping_run.comment',
+        'wechat_shipping_run.failed.comment',
+        'wechat_shipping_run.processed.comment',
+        'wechat_shipping_run.succeeded.comment',
+        'wechat_shipping_run.unconfirmed.comment',
+    ]
+
+    command.upgrade(config, 'head')
+    assert check_schema(engine)['errors'] == []
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT COUNT(*) FROM wechat_shipping_run"
+        )).scalar_one() == 0
+
+    command.downgrade(config, '0039_wechat_shipping_retry')
+    assert check_schema(engine)['errors'] == ['schema.version']
+    assert schema_snapshot(engine)['tables']['wechat_api_call']['comment'] == (
+        '微信小程序管理接口调用审计。UUID 是服务端生成的审计事件标识'
+    )
+
+
 def test_shipping_retry_mysql_claim_and_manual_request_race(migration_database, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from datetime import datetime, time, timedelta
