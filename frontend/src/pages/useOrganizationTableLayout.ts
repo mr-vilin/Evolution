@@ -65,5 +65,6 @@ export function useOrganizationTableLayout(recordCount: number, feedbackVisible:
     };
   }, [recordCount, feedbackVisible]);
 
-  return { position, table, ...layout, ...tableColumnLayout(layout.width, layout.width < narrowTableWidth) };
+  const narrow = layout.width < narrowTableWidth;
+  return { position, table, ...layout, narrow, ...tableColumnLayout(layout.width, narrow) };
 }

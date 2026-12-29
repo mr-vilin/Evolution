@@ -165,6 +165,11 @@ body:has(.organization-page), #root:has(.organization-page) { overflow-x: clip; 
 .org-membership-more { flex: none; white-space: nowrap; }
 .employee-name-cell { display: flex; align-items: center; gap: 4px; }
 .employee-name-cell > .ant-btn { flex: none; }
+.org-member-name { display: flex; align-items: center; gap: 4px; }
+.org-member-name[data-narrow="true"] { flex-direction: column; align-items: flex-start; }
+.org-member-name .employee-name-cell { min-width: 0; max-width: 100%; }
+.org-member-name .employee-identity-button.ant-btn { flex: 0 1 auto; min-width: 0; }
+.org-member-name > .ant-tag { flex: none; margin: 0; }
 .employee-identity { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .employee-identity .ant-avatar { flex: none; font-size: 14px; }
 .employee-identity-button.ant-btn { height: auto; max-width: 100%; padding: 0; }
