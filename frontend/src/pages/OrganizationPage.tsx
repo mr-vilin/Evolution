@@ -37,11 +37,17 @@ const accountOptions = [
   { label: '全部账号状态', value: 'all' }, { label: '已激活', value: 'activated' }, { label: '未激活', value: 'unactivated' },
   { label: '已暂停', value: 'frozen' }, { label: '未加入', value: 'unjoin' }, { label: '状态未知', value: 'unknown' },
 ];
-function isStoreLeader(employee: Employee, current?: Department) {
-  if (employee.account_status?.is_resigned) return false;
-  if (current?.is_store) return current.status === 'active' && current.leader_user_id === employee.id;
-  return employee.departments?.some(department =>
-    department.is_store && department.status === 'active' && department.leader_user_id === employee.id);
+function leaderLabel(employee: Employee, current?: Department) {
+  if (employee.account_status?.is_resigned) return null;
+  const leads = (department: Department) =>
+    department.status === 'active' && department.leader_user_id === employee.id;
+  if (current && !current.is_root) {
+    if (!leads(current)) return null;
+    return current.is_store ? '门店负责人' : '部门负责人';
+  }
+  const led = employee.departments?.filter(leads);
+  if (led?.some(department => department.is_store)) return '门店负责人';
+  return led?.length ? '部门负责人' : null;
 }
 
 export function OrganizationPage() {
@@ -262,13 +268,16 @@ export function OrganizationPage() {
               scroll={{ x: nameWidth + 1336 + actionWidth, y: bodyHeight }} onScroll={event => {
             const element = event.currentTarget; if (element.scrollHeight - element.scrollTop - element.clientHeight < 100 && people.cursor && !people.loading && !people.error) void people.more();
           }} columns={[
-              { title: '姓名', dataIndex: 'name', width: nameWidth, fixed: 'left', render: (_, row) => <div className="org-member-name" data-narrow={narrow}>
+              { title: '姓名', dataIndex: 'name', width: nameWidth, fixed: 'left', render: (_, row) => {
+                const label = leaderLabel(row, current);
+                return <div className="org-member-name" data-narrow={narrow}>
                 <div className="employee-name-cell">
                   <EmployeeIdentity name={row.name} avatar={row.avatar_url} onClick={() => setEmployeeId(row.id)} />
                   <CopyUserId employee={row} />
                 </div>
-                {isStoreLeader(row, current) && <Tag color="purple">门店负责人</Tag>}
-              </div> },
+                {label && <Tag color="purple">{label}</Tag>}
+              </div>;
+              } },
               { key: 'account-status', title: '账号状态', width: 160, render: (_, row) => <EmployeeAccountStatus employee={row} /> },
               { key: 'mobile', title: '手机号码', width: 180, render: (_, row) => <EmployeeMobile value={contactLabel(row, 'mobile')} /> },
               { key: 'leader', title: '直属上级', width: 180, render: (_, row) => {
