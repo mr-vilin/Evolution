@@ -8,10 +8,13 @@ import hmac
 import re
 import secrets
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.security import HTTPBearer
+from starlette.datastructures import MutableHeaders
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.exc import IntegrityError
 
 from app.dependencies import get_admin_identity, get_runtime, require_admin_write, require_initialized
@@ -38,30 +41,51 @@ router = APIRouter(tags=['SVG 检测'], dependencies=[Depends(capture_runtime)])
 admin = APIRouter(dependencies=[Depends(capture_admin)])
 
 
-async def audit_request(request, call_next):
-    if not (request.url.path.startswith(ADMIN) or request.url.path == UPLOAD):
-        return await call_next(request)
-    request.state.svg_request_id = request_id = secrets.token_hex(16)
-    started, timer = utcnow(), time.monotonic()
-    status = None
+class SvgAuditMiddleware:
+    """在最后一块响应发送完成后落审计，不缓存正文或上传凭据。"""
 
-    def write_call():
-        route = request.scope.get('route')
-        with request.state.svg_sessions.begin() as db:
-            db.add(SvgApiCall(request_id=request_id, actor=getattr(request.state, 'svg_actor', None),
-                              operation=route.name, method=request.method, route=route.path,
-                              status_code=status, started_at=started, finished_at=utcnow(),
-                              duration_ms=int((time.monotonic() - timer) * 1000)))
-    try:
-        response = await call_next(request)
-        status = response.status_code
-        response.headers.update({'X-Request-ID': request_id, 'Cache-Control': 'no-store',
-                                 'X-Content-Type-Options': 'nosniff'})
-        return response
-    finally:
-        if hasattr(request.state, 'svg_sessions'):
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or not (scope['path'].startswith(ADMIN) or scope['path'] == UPLOAD):
+            return await self.app(scope, receive, send)
+        state = scope.setdefault('state', {})
+        state['svg_request_id'] = request_id = secrets.token_hex(16)
+        started, timer = utcnow(), time.monotonic()
+        status, complete = None, False
+
+        async def audited_send(message):
+            nonlocal status, complete
+            if message['type'] == 'http.response.start':
+                status = message['status']
+                headers = MutableHeaders(scope=message)
+                headers.update({'X-Request-ID': request_id, 'Cache-Control': 'no-store',
+                                'X-Content-Type-Options': 'nosniff'})
+            await send(message)
+            if message['type'] == 'http.response.body' and not message.get('more_body', False):
+                complete = True
+
+        def write_call():
+            sessions = state.get('svg_sessions')
+            if not sessions:
+                runtime = scope['app'].dependency_overrides.get(get_runtime, get_runtime)()
+                if not runtime:
+                    return
+                sessions = runtime.sessions
+            route = scope.get('route')
+            with sessions.begin() as db:
+                db.add(SvgApiCall(request_id=request_id, actor=state.get('svg_actor'),
+                                  operation=getattr(route, 'name', 'unknown'), method=scope['method'][:16],
+                                  route=getattr(route, 'path', 'unknown'), status_code=status if complete else None,
+                                  started_at=started, finished_at=utcnow(), duration_ms=int((time.monotonic() - timer) * 1000)))
+
+        try:
+            await self.app(scope, receive, audited_send)
+        finally:
             try:
-                await run_in_threadpool(write_call)
+                with CancelScope(shield=True):
+                    await run_in_threadpool(write_call)
             except Exception as exc:
                 log.error('svg.audit.failed request_id=%s type=%s', request_id, type(exc).__name__)
 
@@ -102,6 +126,11 @@ def save_prompt(body: PromptInput, auth=Depends(require_admin_write), runtime=De
             if body.text != current['text']:
                 version = body.version + 1
                 db.add(SvgPrompt(id=version, text=body.text, actor=auth[0].open_id))
+                if version == 1:
+                    db.execute(update(SvgInspection).where(
+                        SvgInspection.status == 'waiting', SvgInspection.prompt_id.is_(None),
+                        SvgInspection.received_at > utcnow() - RETENTION,
+                    ).values(prompt_id=1, status='queued'))
                 audit(db, auth, 'prompt.publish', version)
                 current = {'version': version, 'text': body.text}
             return {'data': current, 'meta': {}}
@@ -166,9 +195,13 @@ def revoke(sender_id: int, auth=Depends(require_admin_write), runtime=Depends(ge
         return {'data': sender_info(sender), 'meta': {}}
 
 
-def authenticate(request: Request, runtime=Depends(get_runtime)):
-    values = request.headers.getlist('authorization')
-    token = re.fullmatch(r'Bearer svg_([1-9][0-9]{0,9})\.([A-Za-z0-9_-]{43})', values[0]) if len(values) == 1 else None
+upload_key = HTTPBearer(scheme_name='SvgUploadKey', description='仅限发送方上传 Key', auto_error=False)
+
+
+def authenticate(request: Request, runtime=Depends(get_runtime), auth=Depends(upload_key)):
+    if not auth or len(request.headers.getlist('authorization')) != 1:
+        fail(401, 'INVALID_SVG_KEY', '上传凭据无效或已停用')
+    token = re.fullmatch(r'svg_([1-9][0-9]{0,9})\.([A-Za-z0-9_-]{43})', auth.credentials)
     if token and runtime:
         with runtime.sessions() as db:
             sender = db.get(SvgSender, int(token[1]))
@@ -183,8 +216,7 @@ def authenticate(request: Request, runtime=Depends(get_runtime)):
 
 
 @router.post(UPLOAD, status_code=202, summary='接收 SVG，异步检测', openapi_extra={
-    'parameters': [{'in': 'header', 'name': name, 'required': True, 'schema': {'type': 'string'}}
-                   for name in ('Authorization', 'Idempotency-Key')],
+    'parameters': [{'in': 'header', 'name': 'Idempotency-Key', 'required': True, 'schema': {'type': 'string'}}],
     'requestBody': {'required': True, 'content': {'multipart/form-data': {'schema': {
         'type': 'object', 'required': ['file', 'sent_at'], 'properties': {
             'file': {'type': 'string', 'format': 'binary'},

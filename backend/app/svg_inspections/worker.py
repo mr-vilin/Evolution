@@ -65,7 +65,7 @@ def process_one(sessions, settings):
             preview = storage.get(preview_path)
         else:
             preview = render(storage.get(job.object_prefix + 'original.svg'))
-            storage.put(preview_path, preview, 'image/png')
+            preview = storage.publish_preview(preview_path, preview)
             if not save(sessions, job, is_rendered=True):
                 return True
         if not prompt:
@@ -77,8 +77,9 @@ def process_one(sessions, settings):
         transient = isinstance(exc, StorageError) or isinstance(exc, ModelError) and exc.transient
         retry = transient and job.attempts < 3
         due = utcnow() + timedelta(seconds=30 * job.attempts) if retry else None
-        log.warning('svg.attempt.failed id=%s attempt=%s type=%s retry=%s',
-                    job.public_id, job.attempts, type(exc).__name__, retry)
+        log.log(logging.WARNING if retry else logging.ERROR,
+                'svg.attempt.failed id=%s attempt=%s type=%s retry=%s',
+                job.public_id, job.attempts, type(exc).__name__, retry)
         save(sessions, job, status='queued' if retry else 'error', claim=None, due_at=due, reason=str(exc))
     else:
         save(sessions, job, status=verdict.verdict, reason=verdict.reason,
@@ -89,6 +90,7 @@ def process_one(sessions, settings):
 def expire_batch(sessions):
     """空闲时小批量回收本模块元数据。对象由 COS 指定前缀的生命周期管理。"""
     now = utcnow()
+    more = False
     with sessions.begin() as db:
         db.execute(update(Job).where(Job.received_at <= now - RETENTION,
                                      Job.status.in_(['queued', 'running', 'waiting']))
@@ -97,8 +99,10 @@ def expire_batch(sessions):
             ids = list(db.scalars(select(model.id).where(stamp <= now - timedelta(days=365))
                                   .order_by(stamp).limit(200).with_for_update(skip_locked=True)))
             if ids:
+                more |= len(ids) == 200
                 db.execute(delete(model).where(model.id.in_(ids)))
                 log.info('svg.retention table=%s rows=%s', model.__tablename__, len(ids))
+    return more
 
 
 def main():
@@ -112,8 +116,8 @@ def main():
                 if process_one(runtime.sessions, settings):
                     continue
                 if time.monotonic() >= cleanup_after:
-                    expire_batch(runtime.sessions)
-                    cleanup_after = time.monotonic() + 3600
+                    more = expire_batch(runtime.sessions)
+                    cleanup_after = time.monotonic() + (4 if more else 3600)
                 time.sleep(4)
                 continue
         except Exception as exc:

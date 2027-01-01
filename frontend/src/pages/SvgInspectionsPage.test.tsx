@@ -12,7 +12,7 @@ const sample = { inspection_id: 'abc', sender: '海报系统', file_name: '海�
 
 afterEach(() => vi.unstubAllGlobals());
 
-function mount() {
+function mount(list?: (page: number) => { data: unknown[]; meta: { total: number } }) {
   const writes: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     const json = (data: unknown) => new Response(JSON.stringify({ data, meta: { total: 1 } }));
@@ -22,16 +22,29 @@ function mount() {
     if (path === root + '/prompt') return json({ version: 1, text: '检查杯子' });
     if (path.endsWith('/files/source')) return new Response('<svg><text>hello</text></svg>');
     if (path === root + '/abc') return json(sample);
+    if (list) return new Response(JSON.stringify(list(Number(new URL(path, 'https://test.local').searchParams.get('page')))));
     return json([sample]);
   }));
   render(<ConfigProvider theme={{ token: { motion: false } }}><SvgInspectionsPage /></ConfigProvider>);
   return { writes, user: userEvent.setup() };
 }
 
+it('筛选后末页清空时校正页码', async () => {
+  let total = 21;
+  const { user } = mount(page => ({
+    data: page === 2 && total === 20 ? [] : [{ ...sample, file_name: '画面' + page + '.svg' }], meta: { total },
+  }));
+  await user.click(await screen.findByTitle('2'));
+  expect(await screen.findByText('画面2.svg')).toBeInTheDocument();
+  total = 20;
+  await user.click(screen.getByRole('button', { name: '刷新' }));
+  expect(await screen.findByText('画面1.svg')).toBeInTheDocument();
+});
+
 it('展示当天收件、图像对比和纯文本源码', async () => {
   const { user } = mount();
   expect(await screen.findByText('海报.svg')).toBeVisible();
-  await user.click(screen.getByText('对照'));
+  await user.click(screen.getByRole('button', { name: '对照' }));
   const dialog = within(await screen.findByRole('dialog'));
   await waitFor(() => expect(dialog.getByText('数量不一致')).toBeVisible());
   expect(dialog.getByAltText('参考图')).toHaveAttribute('src', root + '/abc/files/reference');

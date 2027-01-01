@@ -20,7 +20,7 @@ class Storage:
     def __init__(self, settings):
         self.settings = settings
 
-    def _request(self, method, path, body=None, content_type=None):
+    def _request(self, method, path, body=None, content_type=None, *, create_only=False):
         cfg = self.settings
         if not (cfg.svg_cos_secret_id and cfg.svg_cos_secret_key
                 and re.fullmatch('[a-z0-9-]+-[0-9]+', cfg.svg_cos_bucket)
@@ -30,6 +30,8 @@ class Storage:
             raise StorageError('对象路径无效')
         host = f'{cfg.svg_cos_bucket}.cos.{cfg.svg_cos_region}.myqcloud.com'
         headers = {'host': host}
+        if create_only:
+            headers['x-cos-forbid-overwrite'] = 'true'
         if body is not None:
             headers.update({'content-type': content_type,
                             'content-md5': base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode()})
@@ -48,6 +50,8 @@ class Storage:
         try:
             with httpx.Client(timeout=httpx.Timeout(15, connect=4), trust_env=False) as client:
                 response = client.request(method, f'https://{host}/{path}', headers=headers, content=body)
+                if create_only and response.status_code == 409:
+                    return None
                 response.raise_for_status()
                 return response.content
         except httpx.HTTPError as exc:
@@ -60,6 +64,12 @@ class Storage:
 
     def get(self, path):
         return self._request('GET', path)
+
+    def publish_preview(self, path, png):
+        # 不覆盖已送检画面。崩溃接管或并发写冲突时沿用同一原件已生成的 PNG。
+        if self._request('PUT', path, png, 'image/png', create_only=True) is None:
+            return self.get(path)
+        return png
 
 
 def reference_path(row):

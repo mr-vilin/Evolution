@@ -47,6 +47,6 @@ curl --request POST "$EVOLUTION_URL/api/v1/svg-inspections" \
 
 1. 分别确认目标环境、版本、数据库备份和回退点。授权迁移前用 Alembic current 核对 0040，检查 MySQL 版本、InnoDB、utf8mb4_general_ci、UTC、四张 svg_ 表均不存在。审核 [0041 迁移](../backend/migrations/versions/0041_svg_inspections.py)，按[发布流程](../deploy/ENVIRONMENTS.md)授权迁移到 0041。核对 schema_check 和 /health/ready、表注释与索引。MySQL DDL 不能整体回滚，中断后先核对已建表及数据，禁止盲目重跑。只有四张新表全部为空时才可回退至 0040，有数据时先封存新增数据，按备份恢复方案处理。
 2. 各环境配置独立的腾讯云私有 COS 桶，禁用公共访问和静态站点。应用仅需指定前缀 GetObject、PutObject 权限。设置 `SVG_COS_BUCKET`（含 APPID）、`SVG_COS_REGION`、`SVG_COS_SECRET_ID`、`SVG_COS_SECRET_KEY`。核对 `AGENT_ENVIRONMENT` 为 test 或 production，路径为 `svg-inspections/<环境>/年/月/日/发送方ID/收件编号/`。保持桶、地域和环境不变，变更前需迁移历史对象。
-3. **在桶上配置该环境专用前缀的 180 天生命周期**，覆盖原件、参考图、预览及中断上传残留。启用版本控制时同步配置历史版本清理。应用自收件起满 180 天即拒绝文件读取，返回 410，实际清除由 COS 按各对象创建时间执行。后台空闲时分批清理满 365 天的检测及接口记录，发送方和提示词版本独立保留。
+3. **选用未开启版本控制且支持禁止覆盖写入的桶，在该环境专用前缀配置 180 天生命周期**，覆盖原件、参考图、预览及中断上传残留。上线前验证重复写同一预览时 `x-cos-forbid-overwrite: true` 返回 409 且原对象不变。应用自收件起满 180 天即拒绝文件读取，返回 410，实际清除由 COS 按各对象创建时间执行。后台空闲时分批清理满 365 天的检测及接口记录，发送方和提示词版本独立保留。
 4. 设置 `SVG_ARK_API_KEY`，默认 `SVG_ARK_MODEL=kimi-k3-2-flash-261221`。使用北京地域火山方舟标准推理接口，部署前核对账号已开通模型、多图和 JSON 输出能力、配额及计费。不得将交互式编程订阅凭据用于无人值守检测。允许应用访问 COS 和 ark.cn-beijing.volces.com。未配置 COS 时上传返回 503，未配置方舟 Key 时仍可生成预览。
 5. 通过现有 app 发布方式加载配置。后台入口为 `python -m app.svg_inspections.worker`，容器由 supervise 负责，本地分进程开发时单独启动。管理员完成初始化后，用非敏感样本分别验证单图、双图、幂等重试、密钥撤销、检测结果、中文字体和图片过期。用真实样本核对判定标准与费用后再接入业务流量。

@@ -70,6 +70,8 @@ def cloud(api, monkeypatch):
         if request.url.host == 'svg-test-1234567890.cos.ap-guangzhou.myqcloud.com':
             assert request.headers['authorization'].startswith('q-sign-algorithm=sha1&')
             if request.method == 'PUT':
+                if request.headers.get('x-cos-forbid-overwrite') == 'true' and request.url.path in files:
+                    return httpx.Response(409)
                 files[request.url.path] = request.read()
                 return httpx.Response(200)
             if request.method == 'GET':
@@ -147,6 +149,7 @@ def test_dual_images_backlog_and_original_prompt(api, cloud, sqlite_sessions):
     assert api.get(url + '/files/reference').content == ref
     for version, text in enumerate(['第一版', '第二版']):
         api.put(ADMIN + '/prompt', headers=WRITE, json={'version': version, 'text': text}).raise_for_status()
+    assert api.get(url).json()['data']['status'] == 'queued'
     assert process_one(sqlite_sessions, settings)
     item = api.get(url).json()['data']
     assert item['status'] == 'fail' and item['reason'] == '少了一杯'
@@ -220,3 +223,67 @@ def test_ark_invalid_json_and_forbidden_do_not_produce_a_verdict(cloud, monkeypa
         with pytest.raises(ModelError) as info:
             evaluate(cloud[0], 'test', 'prompt', b'png', None, None)
         assert info.value.transient == transient
+
+def test_lost_lease_cannot_replace_the_published_image(api, cloud, sqlite_sessions, monkeypatch):
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.persistence.models import SvgInspection
+    from app.svg_inspections import worker
+
+    settings, files, _ = cloud
+    url = ADMIN + '/' + submit(api, create_sender(api)).json()['data']['inspection_id']
+    def paused_render(data):
+        with sqlite_sessions.begin() as db:
+            db.scalar(select(SvgInspection)).due_at = worker.utcnow() - timedelta(seconds=1)
+        monkeypatch.setattr(worker, 'render', lambda data: b'published')
+        assert worker.process_one(sqlite_sessions, settings)
+        return b'stale'
+    monkeypatch.setattr(worker, 'render', paused_render)
+    assert worker.process_one(sqlite_sessions, settings)
+    assert api.get(url + '/files/preview').content == b'published'
+
+
+def test_upload_api_declares_independent_credentials(api):
+    spec = api.get('/openapi.json').json()
+    assert spec['paths'][UPLOAD]['post']['security'] == [{'SvgUploadKey': []}]
+    assert spec['components']['securitySchemes']['SvgUploadKey']['scheme'] == 'bearer'
+
+
+def test_interrupted_file_response_is_not_a_completed_call(sqlite_sessions):
+    import asyncio
+    from sqlalchemy import select
+    from app.persistence.models import SvgApiCall
+    from app.svg_inspections.router import SvgAuditMiddleware
+
+    async def downstream(scope, receive, send):
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b'incomplete'})
+
+    async def disconnected(message):
+        if message['type'] == 'http.response.body':
+            raise OSError('client disconnected')
+
+    scope = {'type': 'http', 'path': ADMIN + '/abc/files/preview', 'method': 'GET',
+             'state': {'svg_sessions': sqlite_sessions}, 'route': SimpleNamespace(name='download', path=ADMIN)}
+    with pytest.raises(OSError):
+        asyncio.run(SvgAuditMiddleware(downstream)(scope, None, disconnected))
+    with sqlite_sessions() as db:
+        call = db.scalars(select(SvgApiCall)).one()
+        assert call.status_code is None and call.request_id == scope['state']['svg_request_id']
+
+
+def test_backlogged_cleanup_keeps_fresh_receipts(sqlite_sessions):
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.persistence.models import SvgApiCall
+    from app.svg_inspections.worker import utcnow, expire_batch
+
+    with sqlite_sessions.begin() as db:
+        for number in range(202):
+            start = utcnow() - timedelta(days=366 if number < 201 else 0)
+            db.add(SvgApiCall(request_id=str(number), operation='list', method='GET', route=ADMIN,
+                              started_at=start, finished_at=start, duration_ms=0))
+    assert expire_batch(sqlite_sessions)
+    assert not expire_batch(sqlite_sessions)
+    with sqlite_sessions() as db:
+        assert db.scalars(select(SvgApiCall.request_id)).all() == ['201']

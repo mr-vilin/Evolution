@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Button, DatePicker, Input, Select, Space, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { FormOutlined, KeyOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DiffOutlined, EyeOutlined, FormOutlined, KeyOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { AdaptiveTableCard } from '../components/AdaptiveTableCard';
 import { PageHeader } from '../components/PageHeader';
 import { ResourceState } from '../components/ResourceState';
+import { TableActionButton } from '../components/TableActionButton';
 import { formatTableTime } from '../components/SyncPresentation';
 import { query } from '../services/http';
 import { useResource } from '../services/useResource';
@@ -37,6 +38,7 @@ export default function SvgInspectionsPage() {
   const [sender, setSender] = useState<number>();
   const [status, setStatus] = useState<string>();
   const [keyword, setKeyword] = useState('');
+  const [search, setSearch] = useState('');
   const [order, setOrder] = useState({ sort: 'received_at', order: 'desc' });
   const [page, setPage] = useState(1);
   const [dialog, setDialog] = useState<'prompt' | 'senders'>();
@@ -49,7 +51,13 @@ export default function SvgInspectionsPage() {
   const total = Number(records.meta.total ?? 0);
 
   useEffect(() => {
-    if (!records.loading && !records.error && records.data?.some(item => processing(item) || item.status === 'waiting')) {
+    if (!records.loading && !records.error && records.data && page > 1 && page > Math.ceil(total / pageSize)) {
+      setPage(Math.max(1, Math.ceil(total / pageSize)));
+    }
+  }, [records.data, records.loading, records.error, page, total]);
+
+  useEffect(() => {
+    if (!records.loading && !records.error && records.data?.some(processing)) {
       const timer = setTimeout(records.reload, 5000);
       return () => clearTimeout(timer);
     }
@@ -60,6 +68,12 @@ export default function SvgInspectionsPage() {
     sortOrder: order.sort !== key ? null : order.order === 'asc' ? 'ascend' : 'descend',
     render: value => <span className="svg-time">{formatTableTime(value)}</span>,
   }));
+  function action(item: RecordItem) {
+    const compare = item.has_reference && !item.expired;
+    const label = item.expired ? '详情' : compare ? '对照' : '预览';
+    return <TableActionButton tooltip={label} aria-label={label} icon={compare ? <DiffOutlined /> : <EyeOutlined />}
+      onClick={() => select(item.inspection_id)} />;
+  }
   const columns: TableColumnsType<RecordItem> = compact ? [{
     key: 'compact', title: '收件与检测结果', render: (_, item) =>
       <div className="svg-compact">
@@ -68,9 +82,7 @@ export default function SvgInspectionsPage() {
           {item.reason && <Typography.Paragraph className="svg-reason" ellipsis={{ rows: 2 }}>{item.reason}</Typography.Paragraph>}
           <div className="svg-time">发送 {formatTableTime(item.sent_at)}</div>
           <div className="svg-time">接收 {formatTableTime(item.received_at)}</div>
-          <Button type="link" style={{ padding: 0 }} onClick={() => select(item.inspection_id)}>
-            {item.expired ? '详情' : item.has_reference ? '对照' : '预览'}
-          </Button>
+          {action(item)}
         </div>
       </div>,
   }] : [
@@ -83,10 +95,7 @@ export default function SvgInspectionsPage() {
         ellipsis={{ rows: 2, tooltip: item.reason }}>{item.reason}</Typography.Paragraph>}
     </> },
     ...times,
-    { key: 'action', title: '操作', align: 'center', fixed: 'right', width: 96, render: (_, item) =>
-      <Button type="link" onClick={() => select(item.inspection_id)}>
-        {item.expired ? '详情' : item.has_reference ? '对照' : '预览'}
-      </Button> },
+    { key: 'action', title: '操作', align: 'center', fixed: 'right', width: 96, render: (_, item) => action(item) },
   ];
   return <>
     <PageHeader title="SVG 检测" area="系统管理" extra={<Space wrap>
@@ -122,7 +131,8 @@ export default function SvgInspectionsPage() {
             onClick={() => { records.reload(); senders.reload(); }} /></Tooltip>
         </Space>
         <Input.Search placeholder="搜索文件名前缀" aria-label="搜索文件名前缀" maxLength={255} allowClear
-          style={{ maxWidth: 240 }} onSearch={value => { setKeyword(value.trim()); setPage(1); }} />
+          value={search} onChange={event => setSearch(event.target.value)} style={{ maxWidth: compact ? '100%' : 240 }}
+          onSearch={value => { setKeyword(value.trim()); setPage(1); }} />
       </div>
       {senders.error && <ResourceState {...senders}>{null}</ResourceState>}
       <ResourceState {...records} loading={records.loading && !records.data} empty={!rows.length}>{null}</ResourceState>
