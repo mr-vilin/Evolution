@@ -20,7 +20,7 @@ it('微信小程序菜单位于腾讯云管理上方，详情页归属对应菜�
     { name: '门店管理', pages: ['门店'] },
     { name: '微信小程序', pages: ['组件用量'] },
     { name: '腾讯云管理', pages: ['账号管理', '费用看板', '数据采集'] },
-    { name: '系统管理', pages: ['京东授权', '管理设置', '系统信息'] },
+    { name: '系统管理', pages: ['京东授权', 'SVG 检测', '管理设置', '系统信息'] },
   ]);
   for (const [path, parent, page] of [
     ['/employees/123', '/organization-management', '/organization'],

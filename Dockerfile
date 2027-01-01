@@ -18,6 +18,8 @@ ENV BUILD_INFO_FILE=/build/build-info.json
 RUN npm run build
 
 FROM python:3.13-slim-bookworm AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig \
+    && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/srv/backend:/srv
 WORKDIR /srv/backend
 COPY backend/requirements.lock ./

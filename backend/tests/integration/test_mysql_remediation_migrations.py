@@ -73,6 +73,19 @@ def test_shipping_retry_migration_never_queues_old_failures(migration_database):
     assert schema_snapshot(engine) == before
 
 
+SVG_MISSING = [f'svg_{suffix}.missing_table' for suffix in ('api_call', 'inspection', 'prompt', 'sender')]
+
+
+def test_svg_migration_preserves_nonempty_tables(migration_database):
+    engine, config = migration_database
+    command.upgrade(config, 'head')
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO svg_sender (name,secret_hash) VALUES ('合成测试','fixture')"))
+    with pytest.raises(RuntimeError, match='SVG_HISTORY_IN_USE'):
+        command.downgrade(config, '0040_wechat_comment_alignment')
+    assert check_schema(engine)['errors'] == []
+
+
 def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
     engine, config = migration_database
     command.upgrade(config, '0039_wechat_shipping_retry')
@@ -90,6 +103,7 @@ def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
             ))
     assert check_schema(engine)['errors'] == [
         'schema.version',
+        *SVG_MISSING,
         'wechat_api_call.comment',
         'wechat_api_call.status_code.comment',
         'wechat_miniprogram.comment',
@@ -109,7 +123,7 @@ def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
         )).scalar_one() == 0
 
     command.downgrade(config, '0039_wechat_shipping_retry')
-    assert check_schema(engine)['errors'] == ['schema.version']
+    assert check_schema(engine)['errors'] == ['schema.version', *SVG_MISSING]
     assert schema_snapshot(engine)['tables']['wechat_api_call']['comment'] == (
         '微信小程序管理接口调用审计。UUID 是服务端生成的审计事件标识'
     )

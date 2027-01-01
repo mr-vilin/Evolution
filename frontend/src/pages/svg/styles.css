@@ -1,0 +1,22 @@
+.svg-tools, .svg-sender { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.svg-tools { margin-bottom: 16px; }
+.svg-sender { overflow-wrap: anywhere; padding: 8px 0; border-bottom: 1px solid var(--app-line); }
+.svg-thumb { width: 100%; padding: 0; border: 0; background: none; color: var(--app-muted); font-size: 12px; cursor: pointer; }
+.svg-thumb:hover { color: var(--app-primary); }
+.svg-thumb img { object-fit: contain; width: 108px; height: 56px; border-radius: 4px; background: var(--app-canvas); }
+.svg-thumb span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.svg-time, .svg-reason { font-size: 12px; line-height: 20px; color: var(--app-muted); }
+.svg-reason.ant-typography { margin: 4px 0 0; }
+.svg-detail { max-height: 68vh; overflow: auto; overflow-wrap: anywhere; }
+.svg-images { display: flex; gap: 16px; }
+.svg-images figure { margin: 0; min-width: 0; flex: 1; }
+.svg-images figcaption { text-align: center; margin-bottom: 8px; }
+.svg-frame { display: grid; place-items: center; background: var(--app-canvas); height: 36vh; border-radius: 8px; overflow: hidden; flex: 1; }
+.svg-frame .ant-image, .svg-frame .ant-image img { width: 100%; height: 100%; max-height: 36vh; object-fit: contain; }
+.svg-source { max-height: 40vh; overflow: auto; padding: 16px; background: var(--app-canvas); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .svg-compact { display: grid; grid-template-columns: minmax(68px, 32%) 1fr; gap: 12px; align-items: center; overflow-wrap: anywhere; }
+  .svg-compact .svg-thumb img { max-width: 100%; }
+  .svg-images { flex-direction: column; }
+  .svg-frame, .svg-frame .ant-image, .svg-frame .ant-image img { height: 24vh; max-height: 24vh; }
+}

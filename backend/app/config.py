@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     tencent_credential_encryption_key: SecretStr | None = None
     wechat_credential_encryption_key: SecretStr | None = None
     jd_callback_key: SecretStr | None = None
+    svg_cos_bucket: str = ""
+    svg_cos_region: str = ""
+    svg_cos_secret_id: SecretStr | None = None
+    svg_cos_secret_key: SecretStr | None = None
+    svg_ark_api_key: SecretStr | None = None
+    svg_ark_model: str = Field("kimi-k3-2-flash-261221", min_length=1, max_length=100)
     database_url: str | None = None
     session_secret: SecretStr | None = None
     feishu_app_id: str | None = None
