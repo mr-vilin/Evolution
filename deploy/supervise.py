@@ -51,6 +51,7 @@ def main() -> int:
         [sys.executable, '-m', 'app.sync.worker'],
         [sys.executable, '-m', 'app.tencent.cost_worker'],
         [sys.executable, '-m', 'app.wechat.worker'],
+        [sys.executable, '-m', 'app.svg_inspections.worker'],
         [sys.executable, '-m', 'app.feishu.listener'],
     ])
 

@@ -139,6 +139,13 @@ def test_reset_clears_all_runtime_audit_identity_and_self_referencing_rows(evalu
         db.add(m.SyncJob(id='test-job', type='reconcile', requested_by='eval', status='failed', create_time=now, update_time=now))
         db.flush()
         db.add_all([
+            m.SvgSender(name='合成发送方', secret_hash='0' * 64),
+            m.SvgPrompt(text='合成检测标准', actor='eval'),
+            m.SvgInspection(public_id='0' * 32, sender_id=1, idempotency_hash='1' * 64,
+                            fingerprint='2' * 64, file_name='test.svg', object_prefix='fixture/',
+                            sent_at=now, received_at=now, model='fixture', status='pass'),
+            m.SvgApiCall(request_id='1' * 32, operation='fixture', method='POST', route='fixture',
+                         started_at=now, finished_at=now, duration_ms=0),
             m.EmployeeDepartureSnapshot(
                 employee_id='eval_employee_primary', publication_id='test-publication',
                 detected_at=now, source='publication', job_id='test-job',

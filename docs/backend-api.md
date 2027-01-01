@@ -4,7 +4,8 @@
 
 ## 鉴权
 
-- `/api/v1/**`：`Authorization: Bearer <client_id>.<secret>`。密钥创建或轮换时只返回一次，数据库仅保存哈希。
+- `/api/v1/**`：组织只读接口使用 `Authorization: Bearer <client_id>.<secret>`。密钥创建或轮换时只返回一次，数据库仅保存哈希。
+- [SVG 收件](svg-inspections.md)仅开放 `POST /api/v1/svg-inspections`，使用专属上传 Key，和组织只读凭据隔离。管理入口为 `/admin/api/svg-inspections`。
 - `/admin/api/**`：`session` HttpOnly 会话 Cookie。所有写请求还必须带 `X-CSRF-Token`。升级后，已有管理端登录需重新通过飞书登录获取 `session`。
 - `GET /admin/auth/login`：创建十分钟一次性持久 state，设置 `oauth_state` Cookie，并 302 跳转飞书 OIDC 授权入口；身份配置缺失时返回 `503 IDENTITY_NOT_CONFIGURED`。
 - `GET /admin/auth/callback?code=&state=` 校验 state 与浏览器 Cookie、兑换应用身份 OIDC token、读取用户身份并核对租户和管理员白名单。成功设置 Secure/HttpOnly 会话、CSRF 和管理员展示资料 Cookie。已初始化时跳转 `/organization`，否则跳转 `/initialize`。CSRF 不进入 URL。

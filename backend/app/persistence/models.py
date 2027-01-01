@@ -729,3 +729,69 @@ class TencentCostItem(Base):
     create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text('CURRENT_TIMESTAMP'), comment='当前产品行创建UTC时间')
     update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp('CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'), comment='当前产品行最后更新UTC时间')
     __table_args__ = (UniqueConstraint('period_id','row_no',name='uk_tencent_item_row'), _table_args('原始期间全量产品行，未映射和同名行保持独立'))
+
+
+class _SvgRecord:
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment='记录自增标识')
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=sql_text('CURRENT_TIMESTAMP'), comment='记录创建 UTC 时间')
+    update_time: Mapped[datetime] = mapped_column(DateTime, server_default=_UpdateTimestamp('CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'), comment='记录更新 UTC 时间')
+
+
+class SvgSender(_SvgRecord, Base):
+    __tablename__ = 'svg_sender'
+    name: Mapped[str] = mapped_column(String(80), comment='发送方系统名称')
+    secret_hash: Mapped[str] = mapped_column(String(64), comment='仅用于上传的高熵密钥校验摘要')
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, comment='上传密钥停用 UTC 时间，空表示启用')
+    __table_args__ = (UniqueConstraint('name', name='uk_svg_sender_name'), _table_args('SVG 上传发送方'))
+
+
+class SvgPrompt(_SvgRecord, Base):
+    __tablename__ = 'svg_prompt'
+    text: Mapped[str] = mapped_column(Text, comment='全局画面内容检测标准，按版本只追加')
+    actor: Mapped[str] = mapped_column(String(191), comment='发布该版本的管理员飞书标识')
+    __table_args__ = _table_args('SVG 检测提示词版本，主键即版本号')
+
+
+class SvgInspection(_SvgRecord, Base):
+    __tablename__ = 'svg_inspection'
+    public_id: Mapped[str] = mapped_column(String(32), comment='对外收件编号')
+    sender_id: Mapped[int] = mapped_column(Integer, comment='发送方标识，轮换密钥后保持不变')
+    idempotency_hash: Mapped[str] = mapped_column(String(64), comment='同一发送方的提交编号摘要')
+    fingerprint: Mapped[str] = mapped_column(String(64), comment='文件、参考图、名称及发送时间的综合摘要')
+    file_name: Mapped[str] = mapped_column(String(255), comment='展示用原始文件名称，不用于构造对象路径')
+    object_prefix: Mapped[str] = mapped_column(String(255), comment='本次收件在私有 COS 桶的对象目录')
+    reference_type: Mapped[str | None] = mapped_column(String(16), comment='已核验参考图媒体类型，空表示未提供')
+    sent_at: Mapped[datetime] = mapped_column(DateTime, comment='发送方声明的发送 UTC 时间')
+    received_at: Mapped[datetime] = mapped_column(DateTime, comment='首次接收 UTC 时间，按北京时间归档')
+    prompt_id: Mapped[int | None] = mapped_column(Integer, comment='检测使用的提示词版本，空表示尚未配置')
+    model: Mapped[str] = mapped_column(String(100), comment='本次调用的火山方舟模型标识')
+    status: Mapped[str] = mapped_column(String(16), comment='收件中、待配置、排队、检测中、合格、不合格、待复核或检测失败')
+    reason: Mapped[str | None] = mapped_column(Text, comment='模型原始判定依据或安全的失败原因')
+    issues: Mapped[list | None] = mapped_column(JSON, comment='模型返回的具体画面问题列表')
+    is_rendered: Mapped[bool] = mapped_column(_UnsignedBoolean(), server_default=sql_text('0'), comment='预览图是否已写入 COS，1 是 0 否')
+    attempts: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), 'mysql'), server_default=sql_text('0'), comment='本轮检测尝试次数，含首次执行')
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, comment='最早重试时间或执行租约到期 UTC 时间')
+    claim: Mapped[str | None] = mapped_column(String(32), comment='当前领取标识，阻止过期任务覆盖新结果')
+    __table_args__ = (
+        UniqueConstraint('public_id', name='uk_svg_public_id'),
+        UniqueConstraint('sender_id', 'idempotency_hash', name='uk_svg_sender_submission'),
+        Index('idx_svg_received', 'received_at', 'id'),
+        Index('idx_svg_sender_received', 'sender_id', 'received_at'),
+        Index('idx_svg_status_due', 'status', 'due_at'),
+        _table_args('SVG 收件及异步内容检测记录'),
+    )
+
+
+class SvgApiCall(_SvgRecord, Base):
+    __tablename__ = 'svg_api_call'
+    request_id: Mapped[str] = mapped_column(String(32), comment='服务端生成的单次 HTTP 请求关联标识')
+    actor: Mapped[str | None] = mapped_column(String(220), comment='已核验发送方或管理员标识，未认证为空')
+    operation: Mapped[str] = mapped_column(String(80), comment='服务端声明的接口动作编码')
+    method: Mapped[str] = mapped_column(String(16), comment='实际请求方法')
+    route: Mapped[str] = mapped_column(String(160), comment='路由模板，不包含用户参数')
+    status_code: Mapped[int | None] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), 'mysql'), comment='响应状态码，未观察到响应为空')
+    started_at: Mapped[datetime] = mapped_column(DateTime, comment='本次请求接收 UTC 时间')
+    finished_at: Mapped[datetime] = mapped_column(DateTime, comment='请求结束 UTC 时间')
+    duration_ms: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), 'mysql'), comment='单调时钟测得的处理毫秒数')
+    __table_args__ = (UniqueConstraint('request_id', name='uk_svg_request_id'),
+                      Index('idx_svg_call_started', 'started_at'), _table_args('SVG 接口调用审计，仅保存安全元数据'))

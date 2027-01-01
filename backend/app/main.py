@@ -21,6 +21,7 @@ from .dependencies import (
 from .persistence.database import DatabaseReadinessError, database_ready
 from .services import ReadService
 from .admin.router import router as admin_router
+from .svg_inspections.router import router as svg_router, audit_request as svg_audit_request
 from .capabilities.router import router as capability_router
 from .capabilities.errors import CapabilityError
 from .jd_tokens import router as jd_router
@@ -37,6 +38,8 @@ from .wechat.router import audit_request as wechat_audit_request, router as wech
 
 
 app = FastAPI(title="Evolution", version="1.0.0")
+app.include_router(svg_router)
+app.middleware("http")(svg_audit_request)
 app.include_router(jd_router)
 app.include_router(wechat_router)
 app.middleware("http")(wechat_audit_request)
