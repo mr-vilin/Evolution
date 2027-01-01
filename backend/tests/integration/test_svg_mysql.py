@@ -15,10 +15,12 @@ def test_svg_reclaim_and_duplicate_receipt(mysql_sessions, monkeypatch):
     with mysql_sessions.begin() as db:
         sender = SvgSender(name='合成发送方', secret_hash='test')
         db.add_all([sender, SvgPrompt(id=1, text='合成检测', actor='local')])
-    args = (mysql_sessions, Settings(), sender, 'ticket', '测试.svg', utcnow(), b'<svg/>', None)
+    settings = Settings(svg_cos_prefix='evolution/test', agent_environment='production')
+    args = (mysql_sessions, settings, sender, 'ticket', '测试.svg', utcnow(), b'<svg/>', None)
     received = accept(*args)
     assert received == accept(*args)
     old, prompt = claim_one(mysql_sessions)
+    assert old.object_prefix.startswith('evolution/test/')
     assert prompt == '合成检测'
     assert claim_one(mysql_sessions) is None
     with mysql_sessions.begin() as db:

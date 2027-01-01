@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     jd_callback_key: SecretStr | None = None
     svg_cos_bucket: str = ""
     svg_cos_region: str = ""
+    svg_cos_prefix: Literal["", "evolution/test", "evolution/prod"] = ""
     svg_cos_secret_id: SecretStr | None = None
     svg_cos_secret_key: SecretStr | None = None
     svg_ark_api_key: SecretStr | None = None

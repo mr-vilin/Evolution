@@ -111,7 +111,7 @@ def main():
     while True:
         try:
             runtime, settings = get_runtime(), get_settings()
-            if runtime and settings.svg_cos_bucket:
+            if runtime and settings.svg_cos_bucket and settings.svg_cos_prefix:
                 require_initialized(runtime)
                 if process_one(runtime.sessions, settings):
                     continue

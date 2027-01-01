@@ -89,6 +89,8 @@ def receipt(row):
 
 
 def accept(sessions, settings, sender, token, name, sent, svg, reference):
+    if not settings.svg_cos_prefix:
+        fail(503, 'COS_UNAVAILABLE', '未配置 SVG 存储目录')
     try:
         render.validate(svg)
         media = render.reference_type(reference) if reference is not None else None
@@ -122,7 +124,7 @@ def accept(sessions, settings, sender, token, name, sent, svg, reference):
         row.received_at = now
         row.model = settings.svg_ark_model
         row.prompt_id = db.scalar(select(func.max(SvgPrompt.id)))
-        row.object_prefix = (f'svg-inspections/{settings.agent_environment}/{now + BEIJING:%Y/%m/%d}/'
+        row.object_prefix = (f'{settings.svg_cos_prefix}/{now + BEIJING:%Y/%m/%d}/'
                              f'{sender.id}/{row.public_id}/')
         row.claim, row.due_at = claim, now + timedelta(minutes=2)
         db.add(row)
