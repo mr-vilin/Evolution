@@ -46,8 +46,8 @@ curl --request POST "$EVOLUTION_URL/api/v1/svg-inspections" \
 
 ## 飞书异常通知
 
-1. 默认关闭。为当前环境的飞书应用启用机器人，开通获取机器人所在群列表、上传图片（`im:resource`）和以应用身份发消息的权限并发布生效。将机器人加入允许接收账号、检测报告及预览图的群，确认可以在群内发言。
-2. 从页面右上角「配置飞书群」打开「异常通知」，选择一个群后保存。同名群可核对群 ID 末六位。找不到群时先核对应用身份、权限和入群情况，再刷新群列表。保存配置不会发送测试消息。
+1. 默认关闭。通知和飞书登录共用当前环境的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和租户配置。请在该应用启用机器人，并开通查询自身入群状态、上传图片（`im:resource`）和以应用身份发消息的权限，发布生效后邀请机器人加入允许接收账号、检测报告及预览图的群，确认可以在群内发言。应用名称以飞书实际返回为准。
+2. 从页面右上角「配置飞书群」打开「异常通知」，填写以 `oc_` 开头的飞书群 ID 后保存。系统去掉首尾空白，只调用 `GET /open-apis/im/v1/chats/{chat_id}/members/is_in_chat` 核验机器人是否在该群。核验失败时保留原配置。保存配置不会发送测试消息。
 3. 启用后，仅新产生的「不合格」「待复核」「检测失败」结论会发送「AI智障通知」卡片。临时失败自动重试期间不推送，合格和历史结论不推送。卡片依次展示异常结果、发送方、账号、检测时间和检测报告，底部是可点开放大的待检画面。系统只向飞书上传该次检测的 PNG 预览图，不提供 COS 链接、源码或参考图。预览图不可用或上传失败时，仍发送无图卡片。图片在飞书中的保留期限由飞书策略决定。
 4. 通知失败不会重跑模型。每轮使用同一消息标识，失败后约 30 秒、60 秒各重试一次，最多尝试 3 次，超过一天停止。关闭或切换群后，尚未领取的旧通知将取消，已交给飞书的消息无法撤回。手动重试检测会开启新一轮。
 
@@ -57,7 +57,7 @@ curl --request POST "$EVOLUTION_URL/api/v1/svg-inspections" \
 
 - 列表 GET 支持 day、sender_id、status、keyword、sort、order、page、page_size。可按 sent_at、received_at、checked_at 排序。详情 GET `/{id}`，文件 GET `/{id}/files/{preview|reference|source}`，重试 POST `/{id}/retry`。
 - GET / PUT `/prompt` 使用 version 和 text。GET / POST `/senders` 查询或新增，新增必填 name 和 account。PATCH `/senders/{id}` 改名或补录账号，POST `/senders/{id}/rotate` 或 `/senders/{id}/revoke` 重新生成或停用。
-- GET `/feishu-groups` 列出机器人已加入的群。GET / PUT `/feishu-group` 读取或更新配置，写入时传入读取的 version 和 chat_id，关闭时 chat_id 传 null。并发冲突返回 409，重新打开后再保存。
+- GET / PUT `/feishu-group` 读取或更新配置，写入时传入读取的 version 和 chat_id，关闭时 chat_id 传 null，无需向飞书核验。原配置按群 ID 回显，历史 name 仅供兼容。并发冲突返回 409，重新打开后再保存。
 
 ## 启用清单
 

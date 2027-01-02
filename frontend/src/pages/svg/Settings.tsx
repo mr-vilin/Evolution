@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Typography } from 'antd';
 import { ResourceState } from '../../components/ResourceState';
 import { request } from '../../services/http';
 import { useResource } from '../../services/useResource';
@@ -147,20 +147,22 @@ export function Senders({ close, saved }: Props) {
   </Modal>;
 }
 
-interface Group { chat_id: string; name: string }
-interface GroupConfig { version: string; chat_id: string | null; name: string | null }
+interface GroupConfig { version: string; chat_id: string | null }
 
 export function GroupEditor({ close }: Pick<Props, 'close'>) {
   const config = useResource<GroupConfig>(base + '/feishu-group');
   const [enabled, setEnabled] = useState<boolean>();
-  const [selected, setSelected] = useState<string>();
+  const [draft, setDraft] = useState<string>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const active = enabled ?? !!config.data?.chat_id;
-  const groups = useResource<Group[]>(active ? base + '/feishu-groups' : null);
-  const target = active ? selected ?? config.data?.chat_id : null;
+  const input = draft ?? config.data?.chat_id ?? '';
+  const target = active ? input.trim() : null;
+  const invalid = active && !/^oc_[a-zA-Z0-9_-]{1,125}$/.test(target ?? '');
+  const showError = invalid && draft !== undefined;
+  const canSave = !!config.data && !invalid && target !== config.data.chat_id;
   async function save() {
-    if (pending || !config.data || (active && !target)) return;
+    if (pending || !config.data || !canSave) return;
     setPending(true);
     try {
       await request(base + '/feishu-group', { method: 'PUT', body: { version: config.data.version, chat_id: target } });
@@ -172,21 +174,23 @@ export function GroupEditor({ close }: Pick<Props, 'close'>) {
   }
   return <Modal centered open title="配置飞书群" width={500} onCancel={() => { if (!pending) close(); }}
     okText="保存配置" onOk={save} confirmLoading={pending} cancelButtonProps={{ disabled: pending }}
-    okButtonProps={{ disabled: !config.data || target === config.data.chat_id || (active && !target) }}>
+    okButtonProps={{ disabled: !canSave }}>
     <ResourceState {...config}>
       <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-        <Space>异常通知<Switch aria-label="异常通知" checked={active} disabled={pending} onChange={setEnabled} /></Space>
+        <Space>异常通知<Switch aria-label="异常通知" checked={active} disabled={pending}
+          onChange={value => { setEnabled(value); setError(''); }} /></Space>
         <Typography.Text type="secondary">仅在不合格、待复核或最终检测失败时通知。群卡片包含发送方、账号、检测时间、检测报告和可用的 SVG 预览图。</Typography.Text>
-        {active && <>
-          <div>接收群聊</div>
-          <Select aria-label="接收群聊" style={{ width: '100%' }} value={target ?? undefined}
-            onChange={setSelected} placeholder="请选择飞书群" loading={groups.loading} disabled={pending} showSearch={{ optionFilterProp: 'label' }}
-            options={groups.data?.map(g => ({ value: g.chat_id, label: g.name + ' · ' + g.chat_id.slice(-6) }))}
-            labelRender={({ label }) => label || config.data?.name} notFoundContent="没有可选群聊" />
-          <Typography.Text type="secondary">请先将当前飞书应用机器人加入目标群，再刷新群列表。</Typography.Text>
-          <Button onClick={groups.reload} loading={groups.loading}>刷新群列表</Button>
-          {groups.error && <Alert type="error" title={groups.error.message} />}
-        </>}
+        {active && <Space orientation="vertical" size={8} style={{ width: '100%' }}>
+          <label htmlFor="svg-chat-id">飞书群 ID</label>
+          <Input id="svg-chat-id" value={input} allowClear disabled={pending} autoComplete="off"
+            aria-required aria-invalid={showError} aria-describedby="svg-chat-hint"
+            status={showError ? 'error' : undefined} placeholder="请输入以 oc_ 开头的群 ID"
+            onChange={event => { setDraft(event.target.value); setError(''); }} />
+          <Typography.Text id="svg-chat-hint" type={showError ? 'danger' : 'secondary'}>
+            {showError ? (target ? '群 ID 应以 oc_ 开头，最多 128 位，仅支持字母、数字、下划线和短横线。' : '请输入飞书群 ID。')
+              : '请先将当前飞书登录应用的机器人加入目标群。保存时会核验入群状态。'}
+          </Typography.Text>
+        </Space>}
         {error && <Alert showIcon type="error" title={error} />}
       </Space>
     </ResourceState>

@@ -382,6 +382,35 @@ def test_notification_identity_escapes_markdown():
     assert notifications.message(job, sender)['body']['elements'][2]['content'] == '**账号：-**'
 
 
+def test_manual_group_only_validates_requested_id_and_preserves_config(api, monkeypatch):
+    from contextlib import nullcontext
+    from app.svg_inspections import notifications
+
+    checked = []
+    def joined(chat_id):
+        checked.append(chat_id)
+        if chat_id == 'oc_unavailable':
+            raise RuntimeError('FEISHU_API_ERROR')
+        return chat_id == 'oc_group'
+
+    monkeypatch.setattr(notifications, 'bot', lambda *_: nullcontext(SimpleNamespace(bot_in_chat=joined)))
+    path = ADMIN + '/feishu-group'
+    assert path + 's' not in {getattr(r, 'path', '') for r in app.routes}
+    def save(value, version=''):
+        return api.put(path, headers=WRITE, json={'version': version, 'chat_id': value})
+
+    for invalid in ('', 'oc_', 'not-a-chat', 'oc_abc/def', 'oc_a b', 'oc_' + 'a' * 126):
+        assert save(invalid).status_code == 422
+    assert not checked
+    saved = save('  oc_group  ').json()['data']
+    assert saved['chat_id'] == 'oc_group'
+    assert save('oc_other', saved['version']).status_code == 422
+    assert save('oc_unavailable', saved['version']).status_code == 503
+    assert api.get(path).json()['data'] == saved
+    assert save(None, saved['version']).json()['data']['chat_id'] is None
+    assert checked == ['oc_group', 'oc_other', 'oc_unavailable']
+
+
 @pytest.mark.parametrize('status', ['pass', 'fail', 'review', 'error'])
 def test_notification_routing_and_retries(status, api, cloud, sqlite_sessions, monkeypatch):
     from contextlib import nullcontext
@@ -393,8 +422,8 @@ def test_notification_routing_and_retries(status, api, cloud, sqlite_sessions, m
     settings, _, _ = cloud
     calls = []
     class FakeBot:
-        def bot_groups(self):
-            return {'oc_group': '演练群'}
+        def bot_in_chat(self, chat_id):
+            return chat_id == 'oc_group'
 
         def upload_message_image(self, png):
             assert png.startswith(b'\x89PNG')
@@ -408,7 +437,6 @@ def test_notification_routing_and_retries(status, api, cloud, sqlite_sessions, m
     monkeypatch.setattr(notifications, 'bot', lambda *_: nullcontext(FakeBot()))
     path = ADMIN + '/feishu-group'
     assert api.get(path).json()['data']['chat_id'] is None
-    assert api.get(path + 's').json()['data'] == [{'chat_id': 'oc_group', 'name': '演练群'}]
     config = {'version': '', 'chat_id': 'oc_group'}
     assert api.put(path, json=config).status_code == 403
     assert api.put(path, headers=WRITE, json={**config, 'chat_id': 'not-a-member'}).status_code == 422
@@ -503,7 +531,7 @@ def test_card_handles_preview_errors_and_config_change(mode, api, cloud, sqlite_
         assert [e['tag'] for e in sent[0]['body']['elements']] == ['markdown'] * 3 + ['div'] * 2
 
 
-def test_feishu_group_pagination_and_card_contract():
+def test_feishu_group_membership_and_card_contract():
     import httpx
     import json
     from app.feishu.client import FeishuClient
@@ -511,10 +539,11 @@ def test_feishu_group_pagination_and_card_contract():
         if request.url.path.endswith('/internal'):
             return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'fixture', 'expire': 7200})
         assert request.headers['Authorization'] == 'Bearer fixture'
-        if request.url.path.endswith('/chats'):
-            first = 'page_token' not in request.url.params
-            item = {'chat_id': 'oc_1' if first else 'oc_2', 'name': '合成群'}
-            data = {'items': [item], 'has_more': first, 'page_token': 'second'}
+        if request.url.path.endswith('/members/is_in_chat'):
+            assert request.method == 'GET'
+            group = request.url.path.split('/')[-3]
+            assert request.url.path == f'/open-apis/im/v1/chats/{group}/members/is_in_chat'
+            data = {'is_in_chat': {'oc_1': False, 'oc_2': True, 'oc_3': 'false'}[group]}
         elif request.url.path.endswith('/images'):
             assert request.headers['content-type'].startswith('multipart/form-data')
             assert b'image_type' in request.content and b'message' in request.content
@@ -529,7 +558,10 @@ def test_feishu_group_pagination_and_card_contract():
         return httpx.Response(200, json={'code': 0, 'data': data})
     with httpx.Client(transport=httpx.MockTransport(transport)) as http:
         client = FeishuClient('app', 'secret', http=http)
-        assert set(client.bot_groups()) == {'oc_1', 'oc_2'}
+        assert not client.bot_in_chat('oc_1')
+        assert client.bot_in_chat('oc_2')
+        with pytest.raises(RuntimeError, match='FEISHU_MEMBERSHIP_INVALID'):
+            client.bot_in_chat('oc_3')
         key = client.upload_message_image(b'png')
         assert key == 'img_v3_fixture'
         card = {'schema': '2.0', 'body': {'elements': [{'tag': 'img', 'img_key': key}]}}

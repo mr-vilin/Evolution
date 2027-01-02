@@ -159,24 +159,13 @@ class FeishuClient:
             raise self._invalid_response('FEISHU_ID_MISMATCH', '详情标识不一致')
         return data
 
-    def bot_groups(self):
-        """仅枚举机器人已加入的群，拒绝残缺或循环分页。"""
-        groups, seen = {}, set()
-        params = {'page_size': 100}
-        while True:
-            page = self._request('GET', 'im/v1/chats', self._token('tenant'), params=params).get('data')
-            if not isinstance(page, dict) or not isinstance(page.get('items'), list):
-                raise RuntimeError('FEISHU_CHAT_LIST_INVALID')
-            for chat in page['items']:
-                if isinstance(chat, dict) and chat.get('chat_id') and chat.get('name'):
-                    groups[chat['chat_id']] = chat['name']
-            if not page.get('has_more'):
-                return groups
-            token = page.get('page_token')
-            if not token or token in seen:
-                raise RuntimeError('FEISHU_CHAT_LIST_INVALID')
-            seen.add(token)
-            params = {**params, 'page_token': token}
+    def bot_in_chat(self, chat_id: str) -> bool:
+        """只核验当前应用机器人是否已加入指定群。"""
+        data = self._request('GET', f'im/v1/chats/{quote(chat_id, safe="")}/members/is_in_chat',
+                             self._token('tenant')).get('data')
+        if not isinstance(data, dict) or not isinstance(data.get('is_in_chat'), bool):
+            raise RuntimeError('FEISHU_MEMBERSHIP_INVALID')
+        return data['is_in_chat']
 
     def upload_message_image(self, png):
         payload = self._request('POST', 'im/v1/images', self._token('tenant'),
