@@ -76,6 +76,34 @@ def test_shipping_retry_migration_never_queues_old_failures(migration_database):
 SVG_MISSING = [f'svg_{suffix}.missing_table' for suffix in ('api_call', 'inspection', 'prompt', 'sender')]
 
 
+def test_employee_seats_preserve_rows_and_protect_synced_names(migration_database):
+    from app.persistence.models import Employee
+
+    engine, config = migration_database
+    previous = '0042_svg_alerts'
+    command.upgrade(config, previous)
+    with engine.begin() as db:
+        db.execute(text("""INSERT INTO employee
+            (id, feishu_user_id, name, status, sync_quality, primary_store_status)
+            VALUES ('u','u','测试成员','active','complete','unknown')"""))
+    before = schema_snapshot(engine)
+    command.upgrade(config, 'head')
+    assert check_schema(engine)['errors'] == []
+    with engine.connect() as db:
+        assert tuple(db.execute(text('SELECT name, seat_names FROM employee')).one()) == ('测试成员', None)
+    command.downgrade(config, previous)
+    assert schema_snapshot(engine) == before
+    command.upgrade(config, 'head')
+    sessions = session_factory(engine)
+    with sessions.begin() as db:
+        db.get(Employee, 'u').seat_names = ['旗舰版', '会议']
+    with sessions() as db:
+        assert db.get(Employee, 'u').seat_names == ['旗舰版', '会议']
+    with pytest.raises(RuntimeError, match='EMPLOYEE_SEATS_IN_USE'):
+        command.downgrade(config, previous)
+    assert check_schema(engine)['errors'] == []
+
+
 def test_svg_migration_preserves_nonempty_tables(migration_database):
     engine, config = migration_database
     command.upgrade(config, 'head')
@@ -102,6 +130,7 @@ def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
                 f"ALTER TABLE wechat_shipping_run MODIFY COLUMN {column} INT UNSIGNED NOT NULL DEFAULT 0 COMMENT ''"
             ))
     assert check_schema(engine)['errors'] == [
+        'employee.columns',
         'schema.version',
         *SVG_MISSING,
         'wechat_api_call.comment',
@@ -123,7 +152,7 @@ def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
         )).scalar_one() == 0
 
     command.downgrade(config, '0039_wechat_shipping_retry')
-    assert check_schema(engine)['errors'] == ['schema.version', *SVG_MISSING]
+    assert check_schema(engine)['errors'] == ['employee.columns', 'schema.version', *SVG_MISSING]
     assert schema_snapshot(engine)['tables']['wechat_api_call']['comment'] == (
         '微信小程序管理接口调用审计。UUID 是服务端生成的审计事件标识'
     )

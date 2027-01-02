@@ -94,7 +94,7 @@ def preserve_detail_fields(db, event, candidate):
         if row and model is Employee:
             readability = dict(data.get('field_readability') or {})
             for field, value in readability.items():
-                if field not in ('mobile', 'enterprise_email') and value != 'readable':
+                if field not in ('mobile', 'enterprise_email', 'seat_names') and value != 'readable':
                     data[field] = getattr(row, field)
                     readability[field] = (row.field_readability or {}).get(field, value)
             data['field_readability'] = readability
@@ -157,14 +157,15 @@ def event_update(db, event, state, now):
         update.deactivate = True
         update.fields = {'id': object_id, 'status': 'inactive'}
         if model is Employee:
+            update.fields['seat_names'] = None
             update.fields.update({key: status[key] for key in ('is_exited', 'is_resigned')
                                   if isinstance(status.get(key), bool)})
             known = {key: 'readable' for key in ('is_exited', 'is_resigned') if key in update.fields}
+            known['seat_names'] = 'not_collected'
             if after.get('mobile_visible') is False:
                 update.fields['mobile'] = None
                 known['mobile'] = 'unreadable'
-            if known:
-                update.fields['field_readability'] = {**(row.field_readability or {}), **known}
+            update.fields['field_readability'] = {**(row.field_readability or {}), **known}
         return update
     fields = set(payload['changed_fields']) - {identity}
     # 部门变更事件的精简正文不足以确认群绑定和全体负责人。

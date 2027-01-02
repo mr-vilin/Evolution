@@ -226,6 +226,8 @@ class Worker:
                     data['mobile_readability'] = candidate.unavailable_mobiles[identifier]
                 if kind == 'employee' and identifier in candidate.unavailable_emails:
                     data['enterprise_email_readability'] = candidate.unavailable_emails[identifier]
+                if kind == 'employee' and identifier in candidate.unavailable_seats:
+                    data['seat_readability'] = candidate.unavailable_seats[identifier]
                 db.merge(SyncStaging(job_id=job_id, object_type=kind, source_id=identifier, normalized_data=data))
 
     def _staged_candidate(self, job):
@@ -242,6 +244,8 @@ class Worker:
                     result.unavailable_mobiles[row.source_id] = row.normalized_data['mobile_readability']
                 if row.object_type == 'employee' and 'enterprise_email_readability' in row.normalized_data:
                     result.unavailable_emails[row.source_id] = row.normalized_data['enterprise_email_readability']
+                if row.object_type == 'employee' and 'seat_readability' in row.normalized_data:
+                    result.unavailable_seats[row.source_id] = row.normalized_data['seat_readability']
                 if row.normalized_data.get('reason'):
                     result.pending_reasons[(row.object_type, row.source_id)] = row.normalized_data['reason']
                 if row.normalized_data.get('message'):

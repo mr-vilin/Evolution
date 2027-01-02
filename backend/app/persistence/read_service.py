@@ -107,9 +107,14 @@ class SqlReadService(ReadService):
         with self._sessions() as db, db.begin():
             return self.get_employee_in_session(db, employee_id)
 
-    def get_employee_in_session(self, db: Session, employee_id: str):
+    def get_employee_in_session(self, db: Session, employee_id: str, *, include_seats=False):
         state, row = self._state(db), db.get(Employee, employee_id)
-        return (self._employee(db, row) if row else None, self._meta(state))
+        person = self._employee(db, row) if row else None
+        if row and include_seats:
+            visibility = (row.field_readability or {}).get('seat_names', 'not_collected')
+            person['field_readability']['seat_names'] = visibility
+            person['seat_names'] = row.seat_names if visibility == 'readable' else None
+        return person, self._meta(state)
 
     def list_stores(self, **filters):
         with self._sessions() as db, db.begin():
@@ -216,6 +221,7 @@ class SqlReadService(ReadService):
             store_details.append({'id':relation.store_id,'name':department.name,'is_primary':relation.is_primary,'path':relation.path,'path_names':[db.get(Department,identifier).name for identifier in relation.path]})
         leader = db.get(Employee, row.leader_user_id) if row.leader_user_id else None
         readability = dict(row.field_readability or {})
+        readability.pop('seat_names', None)
         readability["email"] = readability.pop("enterprise_email", "not_collected")
         return {"avatar_url": row.avatar_url, "leader_avatar_url": leader.avatar_url if leader else None,
                 "join_date": (datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=row.join_time, hours=8)).date().isoformat() if row.join_time not in (None, 0) else None,

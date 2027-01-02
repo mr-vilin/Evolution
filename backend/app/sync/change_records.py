@@ -196,6 +196,8 @@ def _present_changes(db, records, object_type):
         for change in record['changes'] + ([record['department_change']] if record['department_change'] else []):
             field = change['field']
             change['label'] = labels.get(field, field)
+            if field == 'seat_names':
+                change['label'] = labels.get(field, '席位')
             if field == 'email':
                 for raw in record['raw_records']:
                     before, after = raw['before'] or {}, raw['after'] or {}

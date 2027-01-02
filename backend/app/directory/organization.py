@@ -122,7 +122,7 @@ class OrganizationService:
 
     def employee(self, employee_id):
         with self.sessions() as db, db.begin():
-            person, meta = self.reads.get_employee_in_session(db, employee_id)
+            person, meta = self.reads.get_employee_in_session(db, employee_id, include_seats=True)
             if person:
                 attach_departures(db, [person])
             return person, meta

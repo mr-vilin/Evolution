@@ -18,7 +18,7 @@ export default [
   { path: '/tencent/cost-dashboard', name: '费用看板', icon: 'LineChartOutlined', component: './TencentCostDashboardPage' },
   { path: '/tencent/costs', name: '数据采集', icon: 'BarChartOutlined', component: './TencentCostPage' },
   { path: '/jd/authorizations', name: '京东授权', icon: 'KeyOutlined', component: './JdAuthorizationsPage' },
-  { path: '/svg-inspections', name: '智商检测', icon: 'PictureOutlined', component: './SvgInspectionsPage' },
+  { path: '/svg-inspections', name: '智商检测', component: './SvgInspectionsPage' },
   { path: '/wechat/miniprograms', name: '组件用量', icon: 'BarChartOutlined', component: './WechatMiniProgramsPage' },
   { path: '/settings', name: '管理设置', icon: 'SettingOutlined', component: './SettingsPage' },
   { path: '/system-info', name: '系统信息', icon: 'InfoCircleOutlined', component: './SystemInfoPage' },

@@ -63,6 +63,21 @@
 
 ## 管理端
 
+### 成员席位
+
+管理员登录后，`GET /admin/api/employees/{employee_id}` 在原有 `data` 中返回 `seat_names` 和 `field_readability.seat_names`。人员列表、公开目录和 Agent 人员查询不增加这两个字段。席位仅供展示，不参与角色或权限分配。
+
+初始化、全量、子树同步和人员事件回查复用[飞书用户详情](https://open.feishu.cn/document/server-docs/contact-v3/user/get)。应用需具备 `contact:user.assign_info:read`（查询用户席位信息）及相应通讯录范围。逐项读取 `assign_info` 中的 `i18n_name.zh_cn`，中文名为空时用 `product_name`，去除首尾空白后去重、排序。人员档案不保存席位编号、许可标识或有效期。
+
+| 飞书详情 | seat_names | field_readability.seat_names |
+| --- | --- | --- |
+| 有可用名称 | 例如 `["会议", "旗舰版"]` | readable |
+| 空数组 | `[]` | readable |
+| 字段省略或尚未采集 | `null` | not_collected |
+| 非数组或非空数组中无可用名称 | `null` | unreadable |
+
+已核对身份的详情不再提供席位时清除旧值。详情请求失败或身份不匹配时保留上次结果。直接处理离职事件时撤下当前席位，不从离职快照恢复。席位变更跟随现有组织变更记录提交。字段缺省不能单独判定授权状态。存量人员在[迁移 0043](../deploy/migrations/0043-employee-seats.md)和全量同步后更新。
+
 ### 初始化向导
 
 - `GET /admin/api/initialization` 返回流程阶段、步骤检查结果、非敏感字段映射及 `configuration`。`configuration.storage` 提供任务队列锁和同步 Worker 租约记录的存在状态。`configuration.feishu` 提供中间脱敏后的应用 ID 和租户标识、App Secret／登录回调／会话签名密钥是否配置、飞书应用与租户是否匹配当前数据库绑定。标识缺失时返回 `null`，密钥及登录回调原值始终留在服务端。该接口仅管理员可访问，响应 `Cache-Control: no-store`。

@@ -40,6 +40,10 @@ it('第三方系统和 AI工具使用对应的嵌入页或浏览器入口页', (
   const { menuData } = getMenuData(routes, undefined, undefined, result.current.menuDataRender);
   expect(menuData.find(group => group.name === '第三方系统')?.children?.map(page => page.name)).toEqual(['煲览全国', '万店齐发', '珠脑', '中转站']);
   expect(menuData.find(group => group.name === 'AI工具')?.children?.map(page => page.name)).toEqual(['智商检测', 'ChatGPT', 'Gemini', 'DeepSeek', 'Kimi', 'codex重置追踪']);
+  const inspection = menuData.find(group => group.name === 'AI工具')?.children?.find(page => page.path === '/svg-inspections');
+  const icon = render(<>{inspection?.icon}</>);
+  expect(icon.container.querySelector('svg')?.getAttribute('stroke')).toBe('currentColor');
+  icon.unmount();
   const genericLandingUrls = new Map([
     ['中转站', 'https://vibe-coding.top/home'],
     ['codex重置追踪', 'https://codex-resets.com/zh-CN'],

@@ -128,22 +128,32 @@ class Publisher:
                             'id': key, 'mobile': None,
                             'field_readability': {**(row.field_readability or {}), 'mobile': readability},
                         }, 'employee', job_id, now)
-            # 仅在可信详情明确为空、缺失或不可读时清除待核实成员的旧邮箱。请求失败不处理。
+            # 可信详情已确认缺失、不可读或为空时，即使人员待核实也撤下旧值。请求失败不处理。
             unavailable_emails = dict(candidate.unavailable_emails)
+            unavailable_seats = dict(candidate.unavailable_seats)
             for key in collected_employees.keys() - candidate.employees.keys():
                 facts = collected_employees[key]
-                if facts.get('email') is None and 'enterprise_email' in (facts.get('field_readability') or {}):
-                    unavailable_emails[key] = facts['field_readability']['enterprise_email']
-            for key in unavailable_emails.keys() - candidate.employees.keys():
+                states = facts.get('field_readability') or {}
+                if facts.get('email') is None and 'enterprise_email' in states:
+                    unavailable_emails[key] = states['enterprise_email']
+                if not facts.get('seat_names') and 'seat_names' in states:
+                    unavailable_seats[key] = states['seat_names']
+            for key in (unavailable_emails.keys() | unavailable_seats.keys()) - candidate.employees.keys():
                 row = db.get(Employee, key)
                 if row is None:
                     continue
                 readability = dict(row.field_readability or {})
-                readability.pop('email', None)
-                readability['enterprise_email'] = unavailable_emails[key]
-                if row.email is not None or row.field_readability != readability:
+                cleared = {}
+                if key in unavailable_emails:
+                    readability.pop('email', None)
+                    readability['enterprise_email'] = unavailable_emails[key]
+                    cleared['email'] = None
+                if key in unavailable_seats:
+                    readability['seat_names'] = unavailable_seats[key]
+                    cleared['seat_names'] = [] if unavailable_seats[key] == 'readable' else None
+                if row.field_readability != readability or any(getattr(row, k) != v for k, v in cleared.items()):
                     changes += self._upsert(db, Employee, {
-                        'id': key, 'email': None, 'field_readability': readability,
+                        'id': key, **cleared, 'field_readability': readability,
                     }, 'employee', job_id, now)
             remaining = dict(candidate.departments)
             while remaining:
@@ -354,7 +364,7 @@ class Publisher:
             fields={'id':row.id,'status':'inactive'}
             # 关系未解析不阻止保留本轮已读取的账号事实；不覆盖历史部门资料。
             fields.update({key: value[key] for key in (
-                'mobile', 'email', 'avatar_url', 'join_time', 'field_readability', 'is_frozen', 'is_resigned', 'is_activated', 'is_exited', 'is_unjoin'
+                'mobile', 'email', 'seat_names', 'avatar_url', 'join_time', 'field_readability', 'is_frozen', 'is_resigned', 'is_activated', 'is_exited', 'is_unjoin'
             ) if key in value})
         fields['sync_quality']=value.get('sync_quality', 'pending_verification')
         changes=self._upsert(db,Employee,fields,'employee',job_id,now)

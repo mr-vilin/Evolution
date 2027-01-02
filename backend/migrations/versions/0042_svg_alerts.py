@@ -36,7 +36,7 @@ def upgrade():
           AND TRIM(SUBSTRING_INDEX(s.name,' [',1))<>''""")
 
 
-def downgrade():
+def check_downgrade():
     if context.is_offline_mode():
         raise RuntimeError('SVG_DOWNGRADE_REQUIRES_ONLINE_CHECK')
     db = op.get_bind()
@@ -55,6 +55,10 @@ def downgrade():
         UNION ALL SELECT 1 FROM svg_inspection WHERE checked_at IS NOT NULL OR notice_status IS NOT NULL
         UNION ALL SELECT 1 FROM system_setting WHERE setting_key='svg_feishu_group' LIMIT 1""")).first():
         raise RuntimeError('SVG_ALERT_HISTORY_IN_USE')
+
+
+def downgrade():
+    check_downgrade()
     op.execute("""ALTER TABLE svg_inspection DROP INDEX idx_svg_notice_due,
         DROP COLUMN checked_at, DROP COLUMN notice_id, DROP COLUMN notice_config, DROP COLUMN notice_due,
         DROP COLUMN notice_attempts, DROP COLUMN notice_status""")
