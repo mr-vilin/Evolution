@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { RunTimeLayoutConfig } from '@umijs/max';
 import { Link } from '@umijs/max';
 import { Button, ConfigProvider, Space, theme } from 'antd';
-import { ApartmentOutlined, ShopOutlined, CloudOutlined, BgColorsOutlined, BookOutlined, SettingOutlined, InfoCircleOutlined, QuestionCircleOutlined, GlobalOutlined, RobotOutlined, ExportOutlined, WechatOutlined } from '@ant-design/icons';
+import Icon, { ApartmentOutlined, ShopOutlined, CloudOutlined, BgColorsOutlined, BookOutlined, SettingOutlined, InfoCircleOutlined, QuestionCircleOutlined, GlobalOutlined, RobotOutlined, ExportOutlined, WechatOutlined } from '@ant-design/icons';
 import { AdminActions } from './components/AdminActions';
 import { useWorkspaceSettings } from './components/WorkspaceSettings';
 import { Providers } from './components/Providers';
@@ -15,6 +15,15 @@ import { buildInfo } from './buildInfo';
 import './styles.css';
 import './responsive.css';
 import './workspace.css';
+
+function BrainSvg() {
+  const hemisphere = 'M12 5a3 3 0 0 0-6 0 4 4 0 0 0-3 5.5 4.5 4.5 0 0 0 1.5 7.7A3.8 3.8 0 0 0 12 18M6 5q0 2 1.7 2.8M3 10.5q2-1 3.8.6M4.5 18.2q0-2 2.2-2.8M12 13q-3 0-3 3';
+  return <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 5v13" />
+    <path d={hemisphere} />
+    <path d={hemisphere} transform="translate(24 0) scale(-1 1)" />
+  </svg>;
+}
 
 export function rootContainer(container: ReactNode) {
   return <Providers>{container}</Providers>;
@@ -45,7 +54,8 @@ export const layout: RunTimeLayoutConfig = () => {
       const system = items.filter(item => ['/settings', '/system-info', '/jd/authorizations'].includes(item.path ?? ''));
       const wechat = items.filter(item => item.path === '/wechat/miniprograms');
       const thirdParty = items.filter(item => item.path?.startsWith('/third-party/'));
-      const aiTools = items.filter(item => item.path === '/svg-inspections' || item.path?.startsWith('/ai-tools/'));
+      const aiTools = items.filter(item => item.path === '/svg-inspections' || item.path?.startsWith('/ai-tools/'))
+        .map(item => item.path === '/svg-inspections' ? { ...item, icon: <Icon component={BrainSvg} /> } : item);
       const examples = items.filter(item => item.path?.startsWith('/examples/'));
       const standards = items.filter(item => item.path?.startsWith('/ui-standards/'));
       return [

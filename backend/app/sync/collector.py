@@ -49,6 +49,7 @@ class Candidate:
     detail_keys: dict | None = None
     unavailable_mobiles: dict[str, str] = field(default_factory=dict)
     unavailable_emails: dict[str, str] = field(default_factory=dict)
+    unavailable_seats: dict[str, str] = field(default_factory=dict)
     pending_messages: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
@@ -155,6 +156,28 @@ def enterprise_email_fact(raw):
     return email, 'readable'
 
 
+def seat_names_fact(raw):
+    """只同步人员详情中的席位名称，顺序变化不产生虚假变更。"""
+    if 'assign_info' not in raw:
+        return None, 'not_collected'
+    assignments = raw['assign_info']
+    if not isinstance(assignments, list):
+        return None, 'unreadable'
+    names = set()
+    for item in assignments:
+        if not isinstance(item, dict):
+            continue
+        localized = item.get('i18n_name')
+        chinese = localized.get('zh_cn') if isinstance(localized, dict) else None
+        for name in (chinese, item.get('product_name')):
+            if isinstance(name, str) and name.strip():
+                names.add(name.strip())
+                break
+    if assignments and not names:
+        return None, 'unreadable'
+    return sorted(names), 'readable'
+
+
 def optional_user_facts(raw, mobile_state=None):
     """保留原始字段的缺省、可读空值和不可读，不从 SDK 类型推定权限。"""
     status = raw.get('status') if isinstance(raw.get('status'), dict) else {}
@@ -168,6 +191,7 @@ def optional_user_facts(raw, mobile_state=None):
     facts['mobile'] = raw['mobile'].strip() if mobile_state is MobileState.READABLE else None
     # 用来源字段名记录可读性，旧批次只有 email，不能视为已采集企业邮箱。
     facts['email'], readability['enterprise_email'] = enterprise_email_fact(raw)
+    facts['seat_names'], readability['seat_names'] = seat_names_fact(raw)
     avatar = raw.get('avatar')
     avatar_url = None
     if isinstance(avatar, dict):
@@ -362,6 +386,9 @@ class Collector:
                 email, state = enterprise_email_fact(verified_detail)
                 if email is None:
                     result.unavailable_emails[identifier] = state
+                seats, state = seat_names_fact(verified_detail)
+                if not seats:
+                    result.unavailable_seats[identifier] = state
             result.pending.append(("employee", identifier))
             if isinstance(exc, UserDetailFailure):
                 result.pending_messages[('employee', identifier)] = exc.message

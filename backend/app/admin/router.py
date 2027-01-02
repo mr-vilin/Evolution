@@ -571,6 +571,7 @@ def get_event(event_id: str, identity=Depends(get_admin_identity), runtime=Depen
         labels = field_labels(db, object_type) if object_type else {}
         if object_type == 'employee':
             labels.setdefault('enterprise_email', '企业邮箱')
+            labels.setdefault('assign_info', '席位')
             labels = event_custom_labels(db, detail['payload'].get('event') or {}, labels)
         return {'data': {**_event_summary(row), **detail, **event_directory(db, row), 'field_labels': labels}, 'meta': {}}
 

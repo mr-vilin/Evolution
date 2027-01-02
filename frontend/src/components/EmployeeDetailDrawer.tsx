@@ -26,6 +26,7 @@ function EmployeeDetail({ employee }: { employee: Employee }) {
     <Divider />
     <Descriptions column={1} colon={false} styles={{ label: { width: 96 }, content: { minWidth: 0, overflowWrap: 'anywhere' } }} items={[
       { key: 'id', label: '用户ID', children: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><EmployeeValue value={employee.user_id} /><CopyUserId employee={employee} /></span> },
+      { key: 'seats', label: '席位', children: <EmployeeValue value={employee.seat_names?.join('、')} /> },
       { key: 'mobile', label: '手机号码', children: <EmployeeMobile value={contactLabel(employee, 'mobile')} /> },
       { key: 'email', label: '企业邮箱', children: <EmployeeValue value={contactLabel(employee, 'email')} /> },
       ...(former ? [

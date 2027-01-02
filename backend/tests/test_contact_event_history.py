@@ -230,6 +230,38 @@ def test_enterprise_email_event_uses_member_detail_and_never_falls_back(sessions
         assert next(item for item in records[0]['changes'] if item['field'] == 'email')['label'] == '企业邮箱'
 
 
+@pytest.mark.parametrize('response,expected,state', [
+    ({'assign_info': [{'i18n_name': {'zh_cn': '新席位'}}]}, ['新席位'], 'readable'),
+    ({'assign_info': []}, [], 'readable'),
+    ({'assign_info': [None, {'product_name': '  '}]}, None, 'unreadable'),
+    ({'assign_info': 'invalid'}, None, 'unreadable'),
+    ({}, None, 'not_collected'),
+    ({'name': None}, None, 'not_collected'),
+    (None, ['旧席位'], 'readable'),
+])
+def test_seat_event_uses_verified_detail_and_withdraws_unavailable_names(sessions, response, expected, state):
+    from unittest.mock import Mock
+    from app.persistence.models import Employee
+    from app.sync.collector import Collector
+
+    with sessions.begin() as db:
+        db.add(Employee(id='u', feishu_user_id='u', name='成员', seat_names=['旧席位'],
+                        field_readability={'seat_names': 'readable'}, sync_quality='complete'))
+    api = Mock()
+    if response is None:
+        api.detail.side_effect = RuntimeError('FEISHU_DETAIL_MISSING')
+    else:
+        api.detail.return_value = {'user_id': 'u', 'name': '成员', 'department_ids': [],
+                                   'status': {'is_resigned': False, 'is_activated': False}, **response}
+    deliver(sessions, 'seat', {'assign_info': []},
+            {'user_id': 'u', 'assign_info': [{'product_name': '事件值'}]}, 1000, kind='user')
+    assert worker_for(sessions, Collector(api)).step()
+    api.detail.assert_called_once_with('user', 'u')
+    with sessions() as db:
+        person = db.get(Employee, 'u')
+        assert (person.seat_names, person.field_readability['seat_names']) == (expected, state)
+
+
 @pytest.mark.parametrize('bad_field', [None, 'department_ids', 'name'])
 def test_detail_revokes_mobile_even_if_other_employee_facts_are_deferred(sessions, bad_field):
     from app.persistence.models import Employee, PendingFact

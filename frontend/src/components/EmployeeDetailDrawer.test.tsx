@@ -22,10 +22,14 @@ const envelope = (data: unknown) => Response.json({ data, meta: {} });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('抽屉展示真实ID、上级头像和入职日期，部门超过5个可展开与收起', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => envelope(employee)));
+  vi.stubGlobal('fetch', vi.fn(async () => envelope({ ...employee, seat_names: ['旗舰版 E5', '视频会议'] })));
   render(<App><EmployeeDetailDrawer employeeId="internal" onClose={() => {}} /></App>);
   const drawer = await screen.findByRole('dialog');
   await within(drawer).findByText('feishu-user');
+  const seats = within(drawer).getByText('席位').closest('tr')!;
+  expect(seats.previousElementSibling?.textContent).toContain('用户ID');
+  expect(seats.textContent).toBe('席位旗舰版 E5、视频会议');
+  expect(seats.nextElementSibling?.textContent).toContain('手机号码');
   expect(within(drawer).getByText('企业邮箱')).toBeTruthy();
   expect(within(drawer).getByText('test@example.test')).toBeTruthy();
   expect(within(drawer).getByText('2026-11-07')).toBeTruthy();
@@ -41,6 +45,12 @@ it('抽屉展示真实ID、上级头像和入职日期，部门超过5个可展�
   expect(within(drawer).getByText('已暂停').closest('.ant-tag')?.className).toContain('filled');
   expect(within(drawer).queryByText('已激活')).toBeNull();
   expect(within(drawer).getByText('正式员工').closest('.ant-tag')).toBeNull();
+});
+
+it.each([{ seat_names: undefined }, { seat_names: null }, { seat_names: [] }, { seat_names: ['  '] }])('席位缺省或为空时显示短横 %#', async ({ seat_names }) => {
+  vi.stubGlobal('fetch', async () => envelope({ ...employee, seat_names }));
+  render(<App><EmployeeDetailDrawer employeeId="internal" onClose={() => {}} /></App>);
+  expect((await screen.findByText('席位')).closest('tr')?.textContent).toBe('席位-');
 });
 
 it('离职成员的部门组前只显示一个原标签，展开后保留，缺少历史部门时只显示短横', async () => {

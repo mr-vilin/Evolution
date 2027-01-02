@@ -170,6 +170,7 @@ class Employee(Base):
     open_id: Mapped[str | None] = mapped_column(SOURCE_ID, comment="飞书用户开放标识")
     name: Mapped[str] = mapped_column(String(255), comment="员工姓名")
     employee_no: Mapped[str | None] = mapped_column(String(128), comment="员工工号")
+    seat_names: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), comment="飞书用户席位名称列表，空数组表示未分配，空值表示未采集或不可读")
     mobile: Mapped[str | None] = mapped_column(String(128), comment="飞书完整手机号，空值含义由字段可读性说明")
     email: Mapped[str | None] = mapped_column(String(254), comment="飞书人员邮箱，缺省或不可读时为空，可读性记录于 field_readability")
     avatar_url: Mapped[str | None] = mapped_column(String(2048), comment="飞书人员头像 HTTPS 地址，缺省或不可读时为空")

@@ -60,12 +60,16 @@ def test_event_snapshot_contains_only_assignment(sqlite_sessions):
         person.store_attribute_name = '加盟店'
         person.employee_type_name = '兼职'
         person.mobile = 'secret'
+        person.seat_names = ['专业版']
+        person.field_readability = {'seat_names': 'readable'}
     deliver(sqlite_sessions, 'deleted', {}, {'user_id': 'u', 'status': {'is_resigned': True}}, 1000, 'user', 'deleted')
     Publisher(sqlite_sessions).publish(None, event_id='deleted')
     with sqlite_sessions() as db:
         snapshot = db.scalars(select(Snapshot)).one()
         assert snapshot.event_id == 'deleted' and snapshot.job_title == '经理'
         assert 'mobile' not in snapshot.profile and 'email' not in snapshot.profile
+        assert 'seat_names' not in snapshot.profile
+        assert db.get(Employee, 'u').seat_names is None
         assert snapshot.profile['permission_role_name'] == '盟友'
         assert snapshot.profile['employee_type_name'] == '兼职'
         assert snapshot.profile['store_attribute_name'] == '加盟店'
@@ -104,7 +108,9 @@ def test_initial_resigned_and_exit_only_never_show_snapshot(sqlite_sessions):
 
 def seed_history(db, cleared):
     db.add(Department(id='a', feishu_department_id='a', name='新名称'))
-    db.add(Employee(id='u', feishu_user_id='u', name='离职人员', status='inactive', is_resigned=True))
+    # 迁移演练也用这组数据，只插入 0036 已存在的列。
+    db.execute(Employee.__table__.insert().values(
+        id='u', feishu_user_id='u', name='离职人员', status='inactive', is_resigned=True))
     def log(kind, pub, before, after):
         db.add(ChangeLog(source='feishu', object_id='a' if kind == 'department' else 'u', object_type=kind,
                          publication_id=pub, before_data=before, after_data=after, committed_at=datetime(2026, 1, 2)))

@@ -46,7 +46,7 @@ def test_preflight_reports_avatar_and_join_date_even_when_omitted():
     results = []
     validate_user(api.users['u'], MAPPINGS, definitions, field_results=results)
     by_field = {item['field']: item for item in results}
-    for key in ('avatar_url', 'join_time'):
+    for key in ('avatar_url', 'join_time', 'seat_names'):
         assert by_field[key]['status'] == 'passed'
         assert by_field[key]['readability'] == 'not_collected'
 
@@ -80,10 +80,15 @@ def test_member_detail_hides_legacy_work_email_until_resynced(setup):
 
 
 def test_all_detail_fields_survive_initialization_scheduled_sync_and_event(setup):
+    from app.directory.organization import OrganizationService
+
     sessions, service, api, _ = setup
     api.users['u'].update(
         open_id='ou_u', employee_no='E001', mobile='+8613800000000',
         email='work@example.test', enterprise_email='person@example.test',
+        assign_info=[{'product_name': 'Suite', 'i18n_name': {'zh_cn': ' 旗舰版 '}},
+                     {'product_name': '会议', 'i18n_name': {'zh_cn': ' '}},
+                     {'product_name': '会议'}],
         job_title='工程师', leader_user_id='v',
         avatar={'avatar_240': 'https://example.test/avatar.png'}, join_time=1786032000,
     )
@@ -94,7 +99,10 @@ def test_all_detail_fields_survive_initialization_scheduled_sync_and_event(setup
     assert worker.step()
     assert service.status()['complete']
     reads = SqlReadService(sessions, 's' * 32)
+    organization = OrganizationService(sessions, reads)
+    assert 'seat_names' not in reads.get_employee('u')[0]
     expected = {
+        'seat_names': ['会议', '旗舰版'],
         'user_id': 'u', 'employee_no': 'E001', 'mobile': '+8613800000000',
         'email': 'person@example.test', 'job_title': '工程师', 'leader_user_id': 'v',
         'leader_name': 'v', 'avatar_url': 'https://example.test/avatar.png',
@@ -105,13 +113,15 @@ def test_all_detail_fields_survive_initialization_scheduled_sync_and_event(setup
     }
 
     def assert_fields():
-        actual, _ = reads.get_employee('u')
+        actual, _ = organization.employee('u')
         assert {key: actual[key] for key in expected} == expected
         assert actual['join_date'] == '2026-08-07'
         with sessions() as db:
             assert db.get(Employee, 'u').open_id == 'ou_u'
 
     assert_fields()
+    api.users['u']['assign_info'] = [{'product_name': '专业版'}]
+    expected['seat_names'] = ['专业版']
     schedule = ScheduleService(sessions)
     schedule.put({'enabled': True, 'local_time': '03:00', 'timezone': 'Asia/Shanghai'}, 'test')
     assert schedule.due(datetime(2030, 1, 1, 19))
@@ -132,6 +142,8 @@ def test_all_detail_fields_survive_initialization_scheduled_sync_and_event(setup
     assert_fields()
 
     api.users['u']['job_title'] = '高级工程师'
+    api.users['u']['assign_info'] = []
+    expected['seat_names'] = []
     expected['job_title'] = '高级工程师'
     Publisher(sessions).publish(Collector(api, custom_mappings=custom_attrs(sessions)).event('contact.user.updated_v3', 'u'))
     assert_fields()

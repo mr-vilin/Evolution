@@ -246,6 +246,7 @@ def test_sync_preserves_local_order_appends_moves_and_keeps_raw_optional_facts(o
             if kind == 'department':
                 return {'open_department_id': identifier, 'parent_department_id': '0', 'name': identifier, 'status': {'is_deleted': False}}
             return {'user_id': 'u', 'name': '人员', 'department_ids': ['a'], 'mobile': '',
+                    'assign_info': [{'product_name': '专业版', 'subscription_id': 'private-id'}],
                     'status': {'is_resigned': False, 'is_exited': False, 'is_activated': False, 'is_frozen': True}}
     publisher = Publisher(sessions)
     collector = Collector(FeishuResponse())
@@ -255,6 +256,9 @@ def test_sync_preserves_local_order_appends_moves_and_keeps_raw_optional_facts(o
     rows = client.get('/admin/api/organization/departments').json()['data']
     assert [row['id'] for row in rows] == ['x', 'a', 'c']
     employee = client.get('/admin/api/employees/u').json()['data']
+    assert employee['seat_names'] == ['专业版']
+    assert employee['field_readability']['seat_names'] == 'readable'
+    assert 'private-id' not in str(employee)
     assert employee['mobile'] is None
     assert employee['sync_quality'] == 'pending_verification'
     assert employee['field_readability']['mobile'] == 'readable'

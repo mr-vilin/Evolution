@@ -44,7 +44,10 @@ def test_organization_schema_preserves_existing_data_on_upgrade_and_downgrade(mi
                             Department.create_time, Department.update_time)
         root = db.execute(department.where(Department.id == '0')).one()
         shop = db.execute(department.where(Department.id == 'shop')).one()
-        employee = db.get(Employee, 'u')
+        employee = db.execute(select(
+            Employee.is_activated, Employee.is_frozen, Employee.join_time, Employee.last_sync_at,
+            Employee.create_time, Employee.update_time,
+        ).where(Employee.id == 'u')).one()
         relation = db.get(EmployeeDepartment, ('u', 'shop'))
         assert root.is_root is True and root.last_sync_at == SYNC_TIME
         assert shop.is_root is False and shop.last_sync_at is None and shop.sync_quality == 'pending_verification'
