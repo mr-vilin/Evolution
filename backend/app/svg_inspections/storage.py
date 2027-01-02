@@ -1,4 +1,4 @@
-"""COS XML API：仅在专用私有桶内处理服务端生成的安全对象名。"""
+"""COS XML API：只访问当前 SVG 环境目录内的收件文件。"""
 import base64
 import hashlib
 import hmac
@@ -10,6 +10,11 @@ from urllib.parse import quote
 import httpx
 
 log = logging.getLogger('uvicorn.error.evolution.svg')
+LEGACY_PREFIX = {'evolution/test': 'svg-inspections/test', 'evolution/prod': 'svg-inspections/production'}
+OBJECT_KEY = re.compile(
+    r'(?P<prefix>[a-z-]+/[a-z]+)/[0-9]{4}/[0-9]{2}/[0-9]{2}/[0-9]+/[a-f0-9]{32}/'
+    r'(?P<file>original\.svg|preview\.png|reference\.(?:png|jpg))'
+)
 
 
 class StorageError(Exception):
@@ -26,8 +31,16 @@ class Storage:
                 and re.fullmatch('[a-z0-9-]+-[0-9]+', cfg.svg_cos_bucket)
                 and re.fullmatch('[a-z0-9-]+', cfg.svg_cos_region)):
             raise StorageError('未配置 SVG 私有存储')
-        if not re.fullmatch(r'svg-inspections/[a-z0-9/-]+\.(svg|png|jpg)', path):
+        if cfg.svg_cos_prefix not in LEGACY_PREFIX:
+            raise StorageError('未配置 SVG 存储目录')
+        key = OBJECT_KEY.fullmatch(path)
+        if not key:
             raise StorageError('对象路径无效')
+        # 旧版收件保留原路径，只允许同环境读取和补发缺失的预览。
+        if key['prefix'] != cfg.svg_cos_prefix:
+            legacy_allowed = method == 'GET' or (create_only and key['file'] == 'preview.png')
+            if not legacy_allowed or key['prefix'] != LEGACY_PREFIX[cfg.svg_cos_prefix]:
+                raise StorageError('对象路径无效')
         host = f'{cfg.svg_cos_bucket}.cos.{cfg.svg_cos_region}.myqcloud.com'
         headers = {'host': host}
         if create_only:

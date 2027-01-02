@@ -62,6 +62,7 @@ def cloud(api, monkeypatch):
     import httpx
 
     settings = Settings(session_secret='test', svg_cos_bucket='svg-test-1234567890', svg_cos_region='ap-guangzhou',
+                        svg_cos_prefix='evolution/test',
                         svg_cos_secret_id='example', svg_cos_secret_key='local-only', svg_ark_api_key='example-ark')
     monkeypatch.setitem(app.dependency_overrides, get_settings, lambda: settings)
     files, calls = {}, []
@@ -91,6 +92,52 @@ def submit(api, sender, svg=SVG, reference=None, token='ticket-1'):
         files['reference_image'] = ('对照.png', reference, 'image/png')
     return api.post(UPLOAD, headers={'Authorization': 'Bearer ' + sender['key'], 'Idempotency-Key': token},
                     files=files, data={'sent_at': '2026-12-30T23:59:59+08:00'})
+
+
+@pytest.mark.parametrize('prefix,agent,legacy,other', [
+    ('evolution/test', 'production', 'svg-inspections/test', 'evolution/prod'),
+    ('evolution/prod', 'test', 'svg-inspections/production', 'evolution/test'),
+])
+def test_storage_scope_is_independent_of_agent(api, cloud, prefix, agent, legacy, other):
+    from app.svg_inspections.storage import Storage, StorageError
+
+    settings, files, _ = cloud
+    settings.svg_cos_prefix = prefix
+    settings.agent_environment = agent
+    assert submit(api, create_sender(api)).status_code == 202
+    key = next(iter(files)).lstrip('/')
+    assert key.startswith(prefix + '/')
+    storage = Storage(settings)
+    assert storage.get(key) == SVG
+    old = key.replace(prefix, legacy)
+    files['/' + old] = SVG
+    assert storage.get(old) == SVG
+    assert storage.publish_preview(old.replace('original.svg', 'preview.png'), b'png') == b'png'
+    with pytest.raises(StorageError):
+        storage.put(old, SVG, 'image/svg+xml')
+    for invalid in (key.replace(prefix, other), key.replace(prefix, prefix + '-copy'),
+                    key.replace(prefix, 'svg-inspections/' + agent), key.replace(prefix, prefix + '/../prod')):
+        with pytest.raises(StorageError):
+            storage.get(invalid)
+        with pytest.raises(StorageError):
+            storage.put(invalid, SVG, 'image/svg+xml')
+        with pytest.raises(StorageError):
+            storage.publish_preview(invalid.replace('original.svg', 'preview.png'), b'png')
+
+
+def test_missing_or_invalid_prefix_cannot_write(api, cloud, sqlite_sessions):
+    from pydantic import ValidationError
+    from sqlalchemy import select
+    from app.persistence.models import SvgInspection
+
+    with pytest.raises(ValidationError):
+        Settings(svg_cos_prefix='evolution/test/../prod')
+    cloud[0].svg_cos_prefix = ''
+    res = submit(api, create_sender(api))
+    assert res.status_code == 503 and res.json()['error']['code'] == 'COS_UNAVAILABLE'
+    assert not cloud[1]
+    with sqlite_sessions() as db:
+        assert db.scalar(select(SvgInspection)) is None
 
 
 def test_upload_keeps_original_and_deduplicates_per_sender(api, cloud):
