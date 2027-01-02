@@ -1,21 +1,22 @@
-# SVG 画面检测
+# 智商检测（SVG 画面）
 
-管理员从「系统管理 → SVG 检测」查看收件、配置提示词和管理发送方。按每天 100 张以内设计，复用应用容器、MySQL 和后台进程监督。三方只负责上传，不开放结果查询和回调。
+管理员从「AI工具 → 智商检测」查看收件、配置提示词和管理发送方。按每天 100 张以内设计，复用应用容器、MySQL 和后台进程监督。三方只负责上传，不开放结果查询和回调。
 
 ## 接入示例
 
-在「发送方管理」填写系统名称并生成 Key。密钥仅显示一次，交由调用方的密钥管理系统保管。轮换后旧值立即失效，停用后可重新生成。上传 Key 与组织只读 API Key 不通用。
+在「API KEY管理」填写发送方名称和发送方账号，再点「生成 API KEY」。名称须唯一，修改后历史列表也显示新名称。账号保存后不可修改。完整 Key 仅在生成时显示一次，交由调用方的密钥管理系统保管。列表显示前五位、四个星号和后四位。重新生成或停用后旧值立即失效，已停用的发送方可通过重新生成启用。上传 Key 与组织只读 API Key 不通用。
+
+升级前的 Key 继续有效，下次成功鉴权后自动显示掩码。符合「名称 [账号]」且拆分后名称唯一的旧记录会自动拆分，其余账号在「补录」中一次性填写。未补录时仍可上传，重新生成前须补录。
 
 ```bash
 curl --request POST "$EVOLUTION_URL/api/v1/svg-inspections" \
   --header "Authorization: Bearer $SVG_UPLOAD_KEY" \
   --header "Idempotency-Key: poster-20261231-001" \
   --form "file=@poster.svg;type=image/svg+xml" \
-  --form "sent_at=2026-12-31T09:28:00+08:00" \
-  --form "reference_image=@reference.png;type=image/png"
+  --form "sent_at=2026-12-31T09:28:00+08:00"
 ```
 
-使用 HTTPS 和 multipart/form-data，调用方不要自行拼接 boundary。示例中的最后一个参数可省略。
+使用 HTTPS 和 multipart/form-data，调用方不要自行拼接 boundary。单图检测无需上传参考图。
 
 | 参数 | 规则 |
 | --- | --- |
@@ -38,14 +39,29 @@ curl --request POST "$EVOLUTION_URL/api/v1/svg-inspections" \
 
 - 首次使用在「检测提示词」录入画面标准。未配置时照常收件、生成预览，显示「待配置」。首次保存后积压记录采用 V1。以后发布新版本只影响新收件。不同管理员并发编辑发生冲突时重新打开再保存。
 - 预览由独立的 resvg 子进程生成，等比适配 1600 × 1600，Linux 限制 1 GiB 地址空间、15 秒 CPU，父进程最多等待 20 秒。应用只向浏览器返回预览 PNG、已校验的参考图或纯文本源码。标准字体为 Noto Sans CJK SC。特殊字体需有授权，在应用镜像的 /usr/local/share/fonts 下安装并刷新字体缓存。渲染时不下载字体或资源。
-- 后台将预览图和可选参考图作为两张有明确顺序的图片发送到火山方舟。模型只按管理员发布的内容标准判定，系统限定输出格式。合格、不合格、待复核均保留模型结论、依据和问题，不支持人工改判。
+- 后台将预览图发送到火山方舟，有参考图时作为第二张图片发送。模型只按管理员发布的内容标准判定，系统限定输出格式。合格、不合格、待复核均保留模型结论、依据和问题，不支持人工改判。
 - 每次领取有 5 分钟租约，过期可以接管，过期执行不能提交结果。临时错误在 30、60 秒后最多再试两次。技术异常显示「检测失败」，管理员可用原模型与原提示词重试。连接中断或超时可能产生重复推理费用。
-- 默认查看北京时间当日收件，支持按接收日、发送方、结果和文件名前缀筛选，按发送或接收时间排序。点击缩略图可放大、对照、查看源码、原提示词及同页相邻记录。
-- 管理接口统一使用 `/admin/api/svg-inspections` 前缀以及管理员会话。写入另需 CSRF。列表 GET 支持 day、sender_id、status、keyword、sort、order、page、page_size。详情 GET `/{id}`，文件 GET `/{id}/files/{preview|reference|source}`，重试 POST `/{id}/retry`。GET / PUT `/prompt` 使用 version 和 text，GET / POST `/senders` 查询或新增，POST `/senders/{id}/rotate` 或 `/revoke` 轮换或停用。
+- 默认查看北京时间当日收件，可按接收日、发送方和结果筛选，搜索名称、账号或文件名前缀，按发送时间或检测时间排序。检测时间为该轮结论或最终错误写入的时间。未完成时显示「-」。
+- 点击缩略图仅查看大图。检测结果显示标签，检测报告展示判定依据和问题。操作列的「查看详情」可查看完整报告、飞书群通知状态、文件名、原提示词、图片、源码及同页相邻记录。
+
+## 飞书异常通知
+
+1. 默认关闭。为当前环境的飞书应用启用机器人，开通获取机器人所在群列表、上传图片（`im:resource`）和以应用身份发消息的权限并发布生效。将机器人加入允许接收账号、检测报告及预览图的群，确认可以在群内发言。
+2. 从页面右上角「配置飞书群」打开「异常通知」，选择一个群后保存。同名群可核对群 ID 末六位。找不到群时先核对应用身份、权限和入群情况，再刷新群列表。保存配置不会发送测试消息。
+3. 启用后，仅新产生的「不合格」「待复核」「检测失败」结论会发送「AI智障通知」卡片。临时失败自动重试期间不推送，合格和历史结论不推送。卡片依次展示异常结果、发送方、账号、检测时间和检测报告，底部是可点开放大的待检画面。系统只向飞书上传该次检测的 PNG 预览图，不提供 COS 链接、源码或参考图。预览图不可用或上传失败时，仍发送无图卡片。图片在飞书中的保留期限由飞书策略决定。
+4. 通知失败不会重跑模型。每轮使用同一消息标识，失败后约 30 秒、60 秒各重试一次，最多尝试 3 次，超过一天停止。关闭或切换群后，尚未领取的旧通知将取消，已交给飞书的消息无法撤回。手动重试检测会开启新一轮。
+
+## 管理接口
+
+管理接口统一使用 `/admin/api/svg-inspections` 前缀和管理员会话，写入需 CSRF。
+
+- 列表 GET 支持 day、sender_id、status、keyword、sort、order、page、page_size。可按 sent_at、received_at、checked_at 排序。详情 GET `/{id}`，文件 GET `/{id}/files/{preview|reference|source}`，重试 POST `/{id}/retry`。
+- GET / PUT `/prompt` 使用 version 和 text。GET / POST `/senders` 查询或新增，新增必填 name 和 account。PATCH `/senders/{id}` 改名或补录账号，POST `/senders/{id}/rotate` 或 `/senders/{id}/revoke` 重新生成或停用。
+- GET `/feishu-groups` 列出机器人已加入的群。GET / PUT `/feishu-group` 读取或更新配置，写入时传入读取的 version 和 chat_id，关闭时 chat_id 传 null。并发冲突返回 409，重新打开后再保存。
 
 ## 启用清单
 
-1. 分别确认目标环境、版本、数据库备份和回退点。授权迁移前用 Alembic current 核对 0040，检查 MySQL 版本、InnoDB、utf8mb4_general_ci、UTC、四张 svg_ 表均不存在。审核 [0041 迁移](../backend/migrations/versions/0041_svg_inspections.py)，按[发布流程](../deploy/ENVIRONMENTS.md)授权迁移到 0041。核对 schema_check 和 /health/ready、表注释与索引。MySQL DDL 不能整体回滚，中断后先核对已建表及数据，禁止盲目重跑。只有四张新表全部为空时才可回退至 0040，有数据时先封存新增数据，按备份恢复方案处理。
+1. 分别确认目标环境、版本、数据库备份和回退点。若还在 0040，先核对四张 svg_ 表均不存在，审核 [0041 迁移](../backend/migrations/versions/0041_svg_inspections.py)。从 0041 升级前按 [0042 操作说明](../deploy/migrations/0042-svg-alerts.md)核查旧账号和历史记录。按[发布流程](../deploy/ENVIRONMENTS.md)单独授权迁移到 0042，核对 schema_check 和 /health/ready。
 2. 测试和正式环境可共用腾讯云私有 COS 桶。禁用公共访问和静态站点，设置 `SVG_COS_BUCKET`（含 APPID）、`SVG_COS_REGION`、`SVG_COS_SECRET_ID`、`SVG_COS_SECRET_KEY`。每个环境需显式设置 `SVG_COS_PREFIX`，测试填 `evolution/test`，正式填 `evolution/prod`，不加首尾斜杠。空值时收件返回 503，后台暂停处理；其他值无法通过配置校验。通过标准发布流程让配置生效。不要为选择 COS 目录改动 `AGENT_ENVIRONMENT`，它仍用于内部身份校验、操作确认和飞书令牌缓存。
 3. **选用未开启版本控制且支持禁止覆盖写入的桶，在该环境专用前缀配置 180 天生命周期**，覆盖原件、参考图、预览及中断上传残留。上线前验证重复写同一预览时 `x-cos-forbid-overwrite: true` 返回 409 且原对象不变。应用自收件起满 180 天即拒绝文件读取，返回 410，实际清除由 COS 按各对象创建时间执行。后台空闲时分批清理满 365 天的检测及接口记录，发送方和提示词版本独立保留。
 4. 设置 `SVG_ARK_API_KEY`，默认 `SVG_ARK_MODEL=kimi-k3-2-flash-261221`。使用北京地域火山方舟标准推理接口，部署前核对账号已开通模型、多图和 JSON 输出能力、配额及计费。不得将交互式编程订阅凭据用于无人值守检测。允许应用访问 COS 和 ark.cn-beijing.volces.com。未配置 COS 时上传返回 503，未配置方舟 Key 时仍可生成预览。

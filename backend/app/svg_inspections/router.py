@@ -1,6 +1,7 @@
 """上传凭据仅在本模块识别。管理操作沿用管理员会话及 CSRF。"""
 from datetime import date, datetime, timedelta
 from typing import Literal
+import json
 import logging
 import time
 import hashlib
@@ -19,7 +20,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.dependencies import get_admin_identity, get_runtime, require_admin_write, require_initialized
 from app.config import get_settings
-from app.persistence.models import ChangeLog, SvgPrompt, SvgSender, SvgApiCall, SvgInspection
+from app.persistence.models import ChangeLog, SystemSetting, SvgPrompt, SvgSender, SvgApiCall, SvgInspection
+from . import notifications
 from .ingest import BEIJING, RETENTION, utcnow, fail, form_parts, accept
 from .storage import Storage, StorageError, reference_path
 
@@ -138,12 +140,65 @@ def save_prompt(body: PromptInput, auth=Depends(require_admin_write), runtime=De
         fail(409, 'STALE_PROMPT', '提示词已更新，请重新打开后再编辑')
 
 
-class SenderInput(Input):
-    name: str = Field(min_length=1, max_length=80)
+class GroupInput(Input):
+    version: str = Field(max_length=32)
+    chat_id: str | None = Field(max_length=128, min_length=1)
+
+
+def group_options(settings, runtime):
+    try:
+        with notifications.bot(settings, runtime.sessions) as client:
+            return client.bot_groups()
+    except RuntimeError:
+        fail(503, 'FEISHU_GROUP_UNAVAILABLE', '群列表读取失败，请检查飞书机器人及群列表权限')
+
+
+@admin.get(ADMIN + '/feishu-group')
+def read_group(runtime=Depends(get_runtime)):
+    with runtime.sessions() as db:
+        return {'data': notifications.config(db), 'meta': {}}
+
+
+@admin.get(ADMIN + '/feishu-groups')
+def list_groups(runtime=Depends(get_runtime), settings=Depends(get_settings)):
+    groups = group_options(settings, runtime)
+    return {'data': [{'chat_id': key, 'name': name} for key, name in groups.items()], 'meta': {}}
+
+
+@admin.put(ADMIN + '/feishu-group')
+def set_group(body: GroupInput, auth=Depends(require_admin_write), runtime=Depends(get_runtime),
+              settings=Depends(get_settings)):
+    name = None
+    if body.chat_id:
+        name = group_options(settings, runtime).get(body.chat_id)
+        if not name:
+            fail(422, 'INVALID_CHAT', '请选择机器人已加入的飞书群')
+    try:
+        with runtime.sessions.begin() as db:
+            current = notifications.config(db, lock=True)
+            if current['version'] != body.version:
+                fail(409, 'STALE_GROUP', '群配置已更新，请重新打开')
+            if current['chat_id'] != body.chat_id or current['name'] != name:
+                current = dict(chat_id=body.chat_id, name=name, version=secrets.token_hex(16))
+                db.merge(SystemSetting(setting_key=notifications.CONFIG, value=json.dumps(current)))
+                audit(db, auth, 'feishu.configure', current['version'], enabled=bool(body.chat_id))
+            return {'data': current, 'meta': {}}
+    except IntegrityError:
+        fail(409, 'STALE_GROUP', '群配置已更新，请重新打开')
+
+
+class SenderEdit(Input):
+    name: str = Field(min_length=1, max_length=80, pattern=r'^[^\x00-\x1f\x7f]+$')
+    account: str | None = Field(default=None, min_length=1, max_length=191, pattern=r'^[^\x00-\x1f\x7f]+$')
+
+
+class SenderInput(SenderEdit):
+    account: str = Field(min_length=1, max_length=191, pattern=r'^[^\x00-\x1f\x7f]+$')
 
 
 def sender_info(sender):
-    return {'id': sender.id, 'name': sender.name, 'active': sender.revoked_at is None}
+    return {'id': sender.id, 'name': sender.name, 'account': sender.account,
+            'key_mask': sender.key_mask, 'active': sender.revoked_at is None}
 
 
 @admin.get(ADMIN + '/senders')
@@ -152,20 +207,26 @@ def senders(runtime=Depends(get_runtime)):
         return {'data': [sender_info(s) for s in db.scalars(select(SvgSender).order_by(SvgSender.id))], 'meta': {}}
 
 
+def mask_key(key):
+    return key[:5] + '****' + key[-4:]
+
+
 def issue(db, auth, sender, action):
     secret = secrets.token_urlsafe(32)
     sender.secret_hash = hashlib.sha256(secret.encode()).hexdigest()
     sender.revoked_at = None
     db.flush()
+    key = f'svg_{sender.id}.{secret}'
+    sender.key_mask = mask_key(key)
     audit(db, auth, action, sender.id, name=sender.name)
-    return {'data': {**sender_info(sender), 'key': f'svg_{sender.id}.{secret}'}, 'meta': {'secret_shown_once': True}}
+    return {'data': {**sender_info(sender), 'key': key}, 'meta': {'secret_shown_once': True}}
 
 
 @admin.post(ADMIN + '/senders', status_code=201)
 def create_sender(body: SenderInput, auth=Depends(require_admin_write), runtime=Depends(get_runtime)):
     try:
         with runtime.sessions.begin() as db:
-            sender = SvgSender(name=body.name)
+            sender = SvgSender(name=body.name, account=body.account)
             db.add(sender)
             return issue(db, auth, sender, 'sender.create')
     except IntegrityError:
@@ -179,10 +240,30 @@ def lock_sender(db, sender_id):
     return sender
 
 
+@admin.patch(ADMIN + '/senders/{sender_id}')
+def edit_sender(sender_id: int, body: SenderEdit, auth=Depends(require_admin_write), runtime=Depends(get_runtime)):
+    try:
+        with runtime.sessions.begin() as db:
+            sender = lock_sender(db, sender_id)
+            if sender.account is not None and 'account' in body.model_fields_set and body.account != sender.account:
+                fail(409, 'ACCOUNT_IMMUTABLE', '发送方账号不可修改')
+            if not sender.account and not body.account:
+                fail(422, 'ACCOUNT_REQUIRED', '请补录发送方账号')
+            previous = sender.name
+            sender.name, sender.account = body.name, sender.account or body.account
+            audit(db, auth, 'sender.edit', sender.id, previous=previous, name=sender.name)
+            return {'data': sender_info(sender), 'meta': {}}
+    except IntegrityError:
+        fail(409, 'SENDER_EXISTS', '发送方名称已存在')
+
+
 @admin.post(ADMIN + '/senders/{sender_id}/rotate')
 def rotate(sender_id: int, auth=Depends(require_admin_write), runtime=Depends(get_runtime)):
     with runtime.sessions.begin() as db:
-        return issue(db, auth, lock_sender(db, sender_id), 'sender.rotate')
+        sender = lock_sender(db, sender_id)
+        if not sender.account:
+            fail(422, 'ACCOUNT_REQUIRED', '请先补录发送方账号')
+        return issue(db, auth, sender, 'sender.rotate')
 
 
 @admin.post(ADMIN + '/senders/{sender_id}/revoke')
@@ -209,6 +290,12 @@ def authenticate(request: Request, runtime=Depends(get_runtime), auth=Depends(up
                 sender.secret_hash, hashlib.sha256(token[2].encode()).hexdigest()
             ):
                 request.state.svg_actor = f'sender:{sender.id}'
+                if not sender.key_mask:
+                    db.execute(update(SvgSender).where(SvgSender.id == sender.id,
+                               SvgSender.secret_hash == sender.secret_hash, SvgSender.key_mask.is_(None))
+                               .values(key_mask=mask_key(auth.credentials)))
+                    db.expunge(sender)
+                    db.commit()
         if hasattr(request.state, 'svg_actor'):
             require_initialized(runtime)
             return sender
@@ -230,7 +317,9 @@ async def receive(request: Request, sender=Depends(authenticate), settings=Depen
     return {'data': result, 'meta': {'request_id': request.state.svg_request_id}}
 
 def describe(row, sender):
-    return dict(inspection_id=row.public_id, sender_id=row.sender_id, sender=sender,
+    return dict(inspection_id=row.public_id, sender_id=row.sender_id, sender=sender.name, account=sender.account,
+                checked_at=row.checked_at.isoformat() + 'Z' if row.checked_at else None,
+                notice_status=row.notice_status,
                 sent_at=row.sent_at.isoformat() + 'Z', received_at=row.received_at.isoformat() + 'Z',
                 file_name=row.file_name, status=row.status, reason=row.reason, issues=row.issues or [],
                 has_reference=bool(row.reference_type), has_preview=bool(row.is_rendered),
@@ -240,14 +329,14 @@ def describe(row, sender):
 @admin.get(ADMIN)
 def records(day: date | None = None, sender_id: int | None = None, keyword: str = Query('', max_length=255),
             status: Literal['waiting', 'queued', 'running', 'pass', 'fail', 'review', 'error'] | None = None,
-            sort: Literal['sent_at', 'received_at'] = 'received_at', order: Literal['asc', 'desc'] = 'desc',
+            sort: Literal['sent_at', 'received_at', 'checked_at'] = 'received_at', order: Literal['asc', 'desc'] = 'desc',
             page: int = Query(1, ge=1, le=100000), page_size: int = Query(20, ge=1, le=100),
             runtime=Depends(get_runtime)):
     day = day or (utcnow() + BEIJING).date()
     if not 1001 <= day.year <= 9998:
         fail(422, 'INVALID_DATE', '日期超出范围')
     start = datetime.combine(day, datetime.min.time()) - BEIJING
-    stmt = select(SvgInspection, SvgSender.name).join(SvgSender, SvgInspection.sender_id == SvgSender.id).where(
+    stmt = select(SvgInspection, SvgSender).join(SvgSender, SvgInspection.sender_id == SvgSender.id).where(
         SvgInspection.status != 'uploading', SvgInspection.received_at >= start,
         SvgInspection.received_at < start + timedelta(days=1))
     if sender_id is not None:
@@ -255,13 +344,15 @@ def records(day: date | None = None, sender_id: int | None = None, keyword: str 
     if status:
         stmt = stmt.where(SvgInspection.status == status)
     if keyword.strip():
-        stmt = stmt.where(SvgInspection.file_name.startswith(keyword.strip(), autoescape=True))
+        stmt = stmt.where((SvgInspection.file_name.startswith(keyword.strip(), autoescape=True))
+                          | SvgSender.name.contains(keyword.strip(), autoescape=True)
+                          | SvgSender.account.contains(keyword.strip(), autoescape=True))
     column = getattr(SvgInspection, sort)
     with runtime.sessions() as db:
         total = db.scalar(select(func.count()).select_from(stmt.subquery()))
         stmt = stmt.order_by(column.asc() if order == 'asc' else column.desc(), SvgInspection.id.desc())
         rows = db.execute(stmt.offset((page - 1) * page_size).limit(page_size))
-        return {'data': [describe(row, name) for row, name in rows],
+        return {'data': [describe(row, sender) for row, sender in rows],
                 'meta': {'total': total, 'page': page, 'page_size': page_size, 'day': day}}
 
 
@@ -277,7 +368,7 @@ def lookup(db, inspection_id, lock=False):
 def detail(inspection_id: str, runtime=Depends(get_runtime)):
     with runtime.sessions() as db:
         row = lookup(db, inspection_id)
-        result = describe(row, db.get(SvgSender, row.sender_id).name)
+        result = describe(row, db.get(SvgSender, row.sender_id))
         result['prompt'] = db.get(SvgPrompt, row.prompt_id).text if row.prompt_id else None
         return {'data': result, 'meta': {}}
 
@@ -317,6 +408,8 @@ def retry(inspection_id: str, auth=Depends(require_admin_write), runtime=Depends
             fail(409, 'NOT_FAILED', '仅检测失败的记录可重试')
         row.status = 'queued' if row.prompt_id else 'waiting'
         row.attempts, row.reason, row.due_at = 0, None, None
+        row.checked_at = row.notice_due = row.notice_status = row.notice_config = row.notice_id = None
+        row.notice_attempts = 0
         audit(db, auth, 'inspection.retry', row.public_id)
         return {'data': {'status': row.status}, 'meta': {}}
 

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from copy import copy
+import json
 import time
 from urllib.parse import quote
 
@@ -157,6 +158,42 @@ class FeishuClient:
         if data.get('user_id' if kind == 'user' else 'open_department_id') != identifier:
             raise self._invalid_response('FEISHU_ID_MISMATCH', '详情标识不一致')
         return data
+
+    def bot_groups(self):
+        """仅枚举机器人已加入的群，拒绝残缺或循环分页。"""
+        groups, seen = {}, set()
+        params = {'page_size': 100}
+        while True:
+            page = self._request('GET', 'im/v1/chats', self._token('tenant'), params=params).get('data')
+            if not isinstance(page, dict) or not isinstance(page.get('items'), list):
+                raise RuntimeError('FEISHU_CHAT_LIST_INVALID')
+            for chat in page['items']:
+                if isinstance(chat, dict) and chat.get('chat_id') and chat.get('name'):
+                    groups[chat['chat_id']] = chat['name']
+            if not page.get('has_more'):
+                return groups
+            token = page.get('page_token')
+            if not token or token in seen:
+                raise RuntimeError('FEISHU_CHAT_LIST_INVALID')
+            seen.add(token)
+            params = {**params, 'page_token': token}
+
+    def upload_message_image(self, png):
+        payload = self._request('POST', 'im/v1/images', self._token('tenant'),
+                                data={'image_type': 'message'},
+                                files={'image': ('preview.png', png, 'image/png')})
+        key = (payload.get('data') or {}).get('image_key')
+        if not isinstance(key, str) or not key.strip():
+            raise RuntimeError('FEISHU_IMAGE_UNCONFIRMED')
+        return key
+
+    def send_group_card(self, chat_id, card, event_id):
+        payload = self._request('POST', 'im/v1/messages', self._token('tenant'),
+                                params={'receive_id_type': 'chat_id'},
+                                json={'receive_id': chat_id, 'msg_type': 'interactive', 'uuid': event_id,
+                                      'content': json.dumps(card, ensure_ascii=False)})
+        if not (payload.get('data') or {}).get('message_id'):
+            raise RuntimeError('FEISHU_MESSAGE_UNCONFIRMED')
 
     def chat(self, identifier):
         data = self._request('GET', f'im/v1/chats/{quote(identifier, safe="")}',

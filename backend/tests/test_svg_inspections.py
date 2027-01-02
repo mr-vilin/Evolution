@@ -27,7 +27,7 @@ def api(sqlite_sessions, monkeypatch):
 
 
 def create_sender(api, name='物料系统'):
-    response = api.post(ADMIN + '/senders', headers=WRITE, json={'name': name})
+    response = api.post(ADMIN + '/senders', headers=WRITE, json={'name': name, 'account': 'test-account'})
     assert response.status_code == 201, response.text
     return response.json()['data']
 
@@ -334,3 +334,203 @@ def test_backlogged_cleanup_keeps_fresh_receipts(sqlite_sessions):
     assert not expire_batch(sqlite_sessions)
     with sqlite_sessions() as db:
         assert db.scalars(select(SvgApiCall.request_id)).all() == ['201']
+
+
+def test_accounts_are_required_rename_is_unique_and_keys_are_masked(api, cloud, sqlite_sessions):
+    from app.persistence.models import SvgSender
+    senders = ADMIN + '/senders'
+    for data in ({'name': 'a'}, {'name': 'a', 'account': '  '}, {'account': 'b'}):
+        assert api.post(senders, headers=WRITE, json=data).status_code == 422
+    one = create_sender(api)
+    two = create_sender(api, '其他系统')
+    url = senders + '/' + str(one['id'])
+    def rename(**data):
+        return api.patch(url, headers=WRITE, json=data)
+    assert rename(name=two['name']).status_code == 409
+    assert rename(name='新版', account='changed').status_code == 409
+    assert rename(name='新版', account=None).status_code == 409
+    assert api.patch(url, json={'name': '无权限'}).status_code == 403
+    assert rename(name=' 新版 ').json()['data']['name'] == '新版'
+    with sqlite_sessions.begin() as db:
+        db.get(SvgSender, one['id']).key_mask = None
+    assert submit(api, one).status_code == 202
+    item = api.get(ADMIN, params={'keyword': 'account', 'sort': 'checked_at'}).json()['data'][0]
+    assert (item['sender'], item['account'], item['checked_at']) == ('新版', 'test-account', None)
+    key = one['key']
+    assert api.get(senders).json()['data'][0]['key_mask'] == key[:5] + '****' + key[-4:]
+    key = api.post(url + '/rotate', headers=WRITE).json()['data']['key']
+    rows = api.get(senders)
+    assert key not in rows.text and rows.json()['data'][0]['key_mask'] == key[:5] + '****' + key[-4:]
+    assert submit(api, one).status_code == 401
+    with sqlite_sessions.begin() as db:
+        db.get(SvgSender, one['id']).account = None
+    assert api.post(url + '/rotate', headers=WRITE).status_code == 422
+    assert rename(name='新版', account='首次补录').status_code == 200
+    assert rename(name='新版', account='再次补录').status_code == 409
+
+
+def test_notification_identity_escapes_markdown():
+    from app.svg_inspections import notifications, worker
+
+    job = SimpleNamespace(status='fail', checked_at=worker.utcnow(), reason='报告', issues=[])
+    sender = SimpleNamespace(name='**测试**\n<at id=all></at>', account='[a_b](url)')
+    identity = notifications.message(job, sender)['body']['elements'][1:3]
+    assert [row['content'] for row in identity] == [
+        r'**发送方：\*\*测试\*\* ＜at id=all＞＜/at＞**', r'**账号：\[a\_b\](url)**',
+    ]
+    sender.account = None
+    assert notifications.message(job, sender)['body']['elements'][2]['content'] == '**账号：-**'
+
+
+@pytest.mark.parametrize('status', ['pass', 'fail', 'review', 'error'])
+def test_notification_routing_and_retries(status, api, cloud, sqlite_sessions, monkeypatch):
+    from contextlib import nullcontext
+    from sqlalchemy import select
+    from app.svg_inspections import worker, notifications
+    from app.svg_inspections.ark import Verdict
+    from app.persistence.models import SvgInspection
+
+    settings, _, _ = cloud
+    calls = []
+    class FakeBot:
+        def bot_groups(self):
+            return {'oc_group': '演练群'}
+
+        def upload_message_image(self, png):
+            assert png.startswith(b'\x89PNG')
+            return 'img_v3_test'
+
+        def send_group_card(self, chat, body, uuid):
+            calls.append((chat, body, uuid))
+            if len(calls) == 1:
+                raise RuntimeError('模拟失败')
+
+    monkeypatch.setattr(notifications, 'bot', lambda *_: nullcontext(FakeBot()))
+    path = ADMIN + '/feishu-group'
+    assert api.get(path).json()['data']['chat_id'] is None
+    assert api.get(path + 's').json()['data'] == [{'chat_id': 'oc_group', 'name': '演练群'}]
+    config = {'version': '', 'chat_id': 'oc_group'}
+    assert api.put(path, json=config).status_code == 403
+    assert api.put(path, headers=WRITE, json={**config, 'chat_id': 'not-a-member'}).status_code == 422
+    target = api.put(path, headers=WRITE, json=config).json()['data']
+    assert api.put(path, headers=WRITE, json=config).status_code == 409
+    api.put(ADMIN + '/prompt', headers=WRITE, json={'version': 0, 'text': '保密的测试标准'}).raise_for_status()
+    sender = create_sender(api)
+    url = ADMIN + '/' + submit(api, sender).json()['data']['inspection_id']
+    def check(*args):
+        if status == 'error':
+            raise worker.ModelError('最终失败', False)
+        return Verdict(verdict=status, reason='检测依据', issues=['<at user_id="all">test</at>'])
+    monkeypatch.setattr(worker, 'evaluate', check)
+    assert worker.process_one(sqlite_sessions, settings)
+    result = api.get(url).json()['data']
+    assert result['checked_at'] and result['status'] == status
+    def send():
+        return notifications.deliver_one(sqlite_sessions, settings)
+    if status == 'pass':
+        assert not send() and not calls and result['notice_status'] is None
+        return
+    assert result['notice_status'] == 'pending'
+    assert send() and not send()
+    card = calls[0][1]
+    assert calls[0][0] == target['chat_id'] and card['schema'] == '2.0'
+    assert card['header']['title']['content'] == 'AI智障通知'
+    assert card['body']['vertical_spacing'] == 'small'
+    heading, name, account, checked, report, picture = card['body']['elements']
+    assert heading == {'tag': 'markdown', 'content': f'**异常结果：<font color="red">{notifications.ABNORMAL[status]}</font>**'}
+    assert name == {'tag': 'markdown', 'content': f"**发送方：{sender['name']}**"}
+    assert account == {'tag': 'markdown', 'content': f"**账号：{sender['account']}**"}
+    for row in (checked, report):
+        assert row['text']['text_color'] == 'grey' and row['text']['text_size'] == 'notation'
+    assert checked['text']['content'].startswith('检测时间：')
+    assert report['text']['content'] == '检测报告：' + ('最终失败' if status == 'error' else '检测依据')
+    assert picture['img_key'] == 'img_v3_test' and picture['preview']
+    assert all(value not in str(card) for value in ('<at', sender['key'], '保密的测试标准', '收件编号', 'https://'))
+    with sqlite_sessions.begin() as db:
+        db.scalar(select(SvgInspection)).notice_due = worker.utcnow()
+    if status == 'review':
+        api.put(path, headers=WRITE, json={'version': target['version'], 'chat_id': None}).raise_for_status()
+        assert send() and len(calls) == 1 and api.get(url).json()['data']['notice_status'] == 'cancelled'
+    else:
+        assert send() and not send() and len(calls) == 2 and calls[0] == calls[1]
+        assert api.get(url).json()['data'] == {**result, 'notice_status': 'sent'}
+    if status == 'error':
+        assert api.post(url + '/retry', headers=WRITE).status_code == 202
+        assert api.get(url).json()['data']['checked_at'] is None
+
+
+@pytest.mark.parametrize('mode', ['missing', 'upload_failed', 'disabled_during_upload'])
+def test_card_handles_preview_errors_and_config_change(mode, api, cloud, sqlite_sessions, monkeypatch):
+    from contextlib import nullcontext
+    import json
+    from sqlalchemy import select
+    from app.persistence.models import SvgInspection, SystemSetting
+    from app.svg_inspections import notifications, worker
+
+    settings, _, _ = cloud
+    api.put(ADMIN + '/prompt', headers=WRITE, json={'version': 0, 'text': '检测'}).raise_for_status()
+    submit(api, create_sender(api)).raise_for_status()
+    with sqlite_sessions.begin() as db:
+        db.add(SystemSetting(setting_key=notifications.CONFIG, value=json.dumps(
+            {'version': 'initial', 'chat_id': 'oc_test', 'name': '测试'})))
+    if mode == 'missing':
+        def no_render(_):
+            raise ValueError('画面生成失败')
+        monkeypatch.setattr(worker, 'render', no_render)
+    assert worker.process_one(sqlite_sessions, settings)
+    sent = []
+
+    class Bot:
+        def upload_message_image(self, png):
+            assert mode != 'missing'
+            if mode == 'upload_failed':
+                raise RuntimeError('FEISHU_IMAGE_UNCONFIRMED')
+            with sqlite_sessions.begin() as db:
+                db.delete(db.get(SystemSetting, notifications.CONFIG))
+            return 'img_v3_test'
+
+        def send_group_card(self, chat, card, uuid):
+            sent.append(card)
+
+    monkeypatch.setattr(notifications, 'bot', lambda *_: nullcontext(Bot()))
+    assert notifications.deliver_one(sqlite_sessions, settings)
+    with sqlite_sessions() as db:
+        status = db.scalar(select(SvgInspection.notice_status))
+    if mode == 'disabled_during_upload':
+        assert not sent and status == 'cancelled'
+    else:
+        assert len(sent) == 1 and status == 'sent'
+        assert [e['tag'] for e in sent[0]['body']['elements']] == ['markdown'] * 3 + ['div'] * 2
+
+
+def test_feishu_group_pagination_and_card_contract():
+    import httpx
+    import json
+    from app.feishu.client import FeishuClient
+    def transport(request):
+        if request.url.path.endswith('/internal'):
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'fixture', 'expire': 7200})
+        assert request.headers['Authorization'] == 'Bearer fixture'
+        if request.url.path.endswith('/chats'):
+            first = 'page_token' not in request.url.params
+            item = {'chat_id': 'oc_1' if first else 'oc_2', 'name': '合成群'}
+            data = {'items': [item], 'has_more': first, 'page_token': 'second'}
+        elif request.url.path.endswith('/images'):
+            assert request.headers['content-type'].startswith('multipart/form-data')
+            assert b'image_type' in request.content and b'message' in request.content
+            assert b'preview.png' in request.content and b'image/png' in request.content
+            data = {'image_key': 'img_v3_fixture'}
+        else:
+            assert request.url.params['receive_id_type'] == 'chat_id'
+            body = json.loads(request.content)
+            assert body['receive_id'] == 'oc_2' and body['uuid'] == 'event'
+            assert body['msg_type'] == 'interactive' and json.loads(body['content']) == card
+            data = {'message_id': 'mock'}
+        return httpx.Response(200, json={'code': 0, 'data': data})
+    with httpx.Client(transport=httpx.MockTransport(transport)) as http:
+        client = FeishuClient('app', 'secret', http=http)
+        assert set(client.bot_groups()) == {'oc_1', 'oc_2'}
+        key = client.upload_message_image(b'png')
+        assert key == 'img_v3_fixture'
+        card = {'schema': '2.0', 'body': {'elements': [{'tag': 'img', 'img_key': key}]}}
+        client.send_group_card('oc_2', card, 'event')

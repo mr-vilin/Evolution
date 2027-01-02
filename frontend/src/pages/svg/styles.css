@@ -1,22 +1,44 @@
-.svg-tools, .svg-sender { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.svg-tools { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .svg-tools { margin-bottom: 16px; }
-.svg-sender { overflow-wrap: anywhere; padding: 8px 0; border-bottom: 1px solid var(--app-line); }
-.svg-thumb { width: 100%; padding: 0; border: 0; background: none; color: var(--app-muted); font-size: 12px; cursor: pointer; }
-.svg-thumb:hover { color: var(--app-primary); }
-.svg-thumb img { object-fit: contain; width: 108px; height: 56px; border-radius: 4px; background: var(--app-canvas); }
-.svg-thumb span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.svg-key-list { display: none; }
+.svg-key-card { display: grid; gap: 4px; padding: 12px 0; overflow-wrap: anywhere; border-top: 1px solid var(--app-line); }
+.svg-key-body { max-height: 68vh; overflow: auto; }
+.svg-key-form { display: flex; gap: 12px; align-items: end; margin-bottom: 16px; }
+.svg-key-form label { flex: 1; min-width: 0; }
+.svg-key-form input { margin-top: 6px; }
+.svg-key-actions .ant-btn { padding-inline: 3px; }
+.svg-key-body .ant-alert { margin-bottom: 12px; }
+.svg-thumb .ant-image { width: 100%; max-width: 104px; vertical-align: middle; }
+.svg-thumb .ant-image-img { width: 100%; height: 68px; object-fit: contain; border-radius: 4px; background: var(--app-canvas); }
+.svg-account { max-width: 100%; }
+.svg-detail .ant-descriptions-item-label { width: 100px; white-space: nowrap; }
+.svg-detail .ant-descriptions-view { margin-block: 12px; }
+.svg-detail .ant-descriptions-item-content { overflow-wrap: anywhere; }
+.svg-detail-report { white-space: pre-wrap; }
+.svg-detail-report ul { margin: 6px 0 0; padding-left: 20px; }
 .svg-time, .svg-reason { font-size: 12px; line-height: 20px; color: var(--app-muted); }
-.svg-reason.ant-typography { margin: 4px 0 0; }
+.svg-reason.ant-typography { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .svg-detail { max-height: 68vh; overflow: auto; overflow-wrap: anywhere; }
+.svg-inspection-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px; }
+.svg-inspection-layout .ant-descriptions-view table { table-layout: fixed; }
+.svg-inspection-layout .ant-tabs { min-width: 0; }
 .svg-images { display: flex; gap: 16px; }
 .svg-images figure { margin: 0; min-width: 0; flex: 1; }
 .svg-images figcaption { text-align: center; margin-bottom: 8px; }
-.svg-frame { display: grid; place-items: center; background: var(--app-canvas); height: 36vh; border-radius: 8px; overflow: hidden; flex: 1; }
-.svg-frame .ant-image, .svg-frame .ant-image img { width: 100%; height: 100%; max-height: 36vh; object-fit: contain; }
+.svg-frame { display: grid; place-items: center; background: var(--app-canvas); height: 44vh; border-radius: 8px; overflow: hidden; flex: 1; }
+.svg-frame .ant-image, .svg-frame .ant-image img { width: 100%; height: 100%; max-height: 44vh; object-fit: contain; }
 .svg-source { max-height: 40vh; overflow: auto; padding: 16px; background: var(--app-canvas); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .svg-inspection-layout { display: flex; flex-direction: column-reverse; gap: 0; }
+  .svg-key-list { display: block; }
+  .svg-key-table { display: none; }
+}
 @media (max-width: 640px) {
   .svg-compact { display: grid; grid-template-columns: minmax(68px, 32%) 1fr; gap: 12px; align-items: center; overflow-wrap: anywhere; }
-  .svg-compact .svg-thumb img { max-width: 100%; }
+  .svg-key-form { flex-direction: column; align-items: stretch; }
+  .svg-detail .ant-descriptions-item-label { width: 88px; }
+  .svg-compact > div { min-width: 0; }
+  .svg-compact .svg-reason { margin-block: 4px; }
   .svg-images { flex-direction: column; }
   .svg-frame, .svg-frame .ant-image, .svg-frame .ant-image img { height: 24vh; max-height: 24vh; }
 }

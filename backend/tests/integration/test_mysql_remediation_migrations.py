@@ -134,9 +134,11 @@ def test_wechat_comment_alignment_repairs_only_metadata(migration_database):
 
     event.listen(type(engine), 'before_cursor_execute', reject_ddl)
     try:
-        command.upgrade(config, 'head')
+        command.upgrade(config, '0040_wechat_comment_alignment')
     finally:
         event.remove(type(engine), 'before_cursor_execute', reject_ddl)
+    # 后续 SVG 迁移需要独立修改 SVG 表，不属于 0040 的无操作断言。
+    command.upgrade(config, 'head')
     assert check_schema(engine)['errors'] == []
 
 
