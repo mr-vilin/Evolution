@@ -9,6 +9,7 @@ from sqlalchemy import and_, delete, or_, select, update
 from app.config import get_settings
 from app.dependencies import get_runtime, require_initialized
 from app.persistence.models import SvgInspection as Job, SvgPrompt, SvgApiCall
+from . import notifications
 from .ark import evaluate, ModelError
 from .ingest import RETENTION, utcnow
 from .render import render
@@ -46,6 +47,8 @@ def claim_one(sessions):
 
 def save(sessions, job, **fields):
     with sessions.begin() as db:
+        if fields.get('status') in ('pass', 'fail', 'review', 'error'):
+            fields.update(notifications.completion(db, fields['status'], utcnow()))
         return db.execute(update(Job).where(Job.id == job.id, Job.claim == job.claim,
                                             Job.status == 'running', Job.due_at > utcnow())
                           .values(**fields)).rowcount == 1
@@ -113,7 +116,12 @@ def main():
             runtime, settings = get_runtime(), get_settings()
             if runtime and settings.svg_cos_bucket and settings.svg_cos_prefix:
                 require_initialized(runtime)
-                if process_one(runtime.sessions, settings):
+                try:
+                    delivered = notifications.deliver_one(runtime.sessions, settings)
+                except Exception as exc:
+                    log.error('svg.notice.unavailable type=%s', type(exc).__name__)
+                    delivered = False
+                if process_one(runtime.sessions, settings) or delivered:
                     continue
                 if time.monotonic() >= cleanup_after:
                     more = expire_batch(runtime.sessions)

@@ -31,3 +31,38 @@ def test_svg_reclaim_and_duplicate_receipt(mysql_sessions, monkeypatch):
     assert not save(mysql_sessions, old, status='fail')
     with mysql_sessions() as db:
         assert db.scalar(select(SvgInspection.status).filter_by(public_id=received['inspection_id'])) == 'pass'
+
+
+def test_existing_sender_accounts_and_masks(migration_database):
+    from alembic import command
+    import pytest
+    from sqlalchemy import text
+    from app.persistence.schema_check import check_schema
+
+    engine, config = migration_database
+    command.upgrade(config, '0041_svg_inspections')
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO svg_sender(name, secret_hash) VALUES (:name, 'unchanged')"),
+                   [{'name': n} for n in ['甲 [user@example.org]', '乙', '乙 [user]', '丙 [a]', '丙 [b]', '丁 []']])
+        db.execute(text("""INSERT INTO svg_inspection
+            (public_id, sender_id, idempotency_hash, fingerprint, file_name, object_prefix,
+             sent_at, received_at, model, status, update_time)
+            VALUES (:state, 1, :state, 'hash', 'test.svg', 'fixture/', UTC_TIMESTAMP(),
+                    UTC_TIMESTAMP(), 'mock', :state, '2026-12-31 10:00:00')"""),
+                   [{'state': s} for s in ('pass', 'fail', 'review', 'error', 'waiting')])
+    command.upgrade(config, 'head')
+    assert check_schema(engine)['errors'] == []
+    with engine.connect() as db:
+        rows = db.execute(text('SELECT name,account,key_mask,secret_hash FROM svg_sender ORDER BY id')).all()
+        assert tuple(rows[0]) == ('甲', 'user@example.org', None, 'unchanged')
+        assert [r.name for r in rows[1:]] == ['乙', '乙 [user]', '丙 [a]', '丙 [b]', '丁 []']
+        assert all(r.account is None for r in rows[1:])
+        jobs = db.execute(text('SELECT status,checked_at,update_time,notice_status FROM svg_inspection')).all()
+        assert len(jobs) == 5
+        for job in jobs:
+            assert job.notice_status is None
+            assert str(job.update_time) == '2026-12-31 10:00:00'
+            assert job.checked_at == (job.update_time if job.status in ('pass', 'fail', 'review') else None)
+    with pytest.raises(RuntimeError, match='SVG_ALERT_HISTORY_IN_USE'):
+        command.downgrade(config, '0041_svg_inspections')
+    assert check_schema(engine)['errors'] == []

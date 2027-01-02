@@ -739,6 +739,8 @@ class _SvgRecord:
 
 class SvgSender(_SvgRecord, Base):
     __tablename__ = 'svg_sender'
+    account: Mapped[str | None] = mapped_column(String(191), comment='发送方账号，仅历史未补录时为空，填入后不可修改')
+    key_mask: Mapped[str | None] = mapped_column(String(13), comment='当前上传密钥前五位和后四位组成的掩码')
     name: Mapped[str] = mapped_column(String(80), comment='发送方系统名称')
     secret_hash: Mapped[str] = mapped_column(String(64), comment='仅用于上传的高熵密钥校验摘要')
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, comment='上传密钥停用 UTC 时间，空表示启用')
@@ -771,10 +773,17 @@ class SvgInspection(_SvgRecord, Base):
     is_rendered: Mapped[bool] = mapped_column(_UnsignedBoolean(), server_default=sql_text('0'), comment='预览图是否已写入 COS，1 是 0 否')
     attempts: Mapped[int] = mapped_column(Integer().with_variant(INTEGER(unsigned=True), 'mysql'), server_default=sql_text('0'), comment='本轮检测尝试次数，含首次执行')
     due_at: Mapped[datetime | None] = mapped_column(DateTime, comment='最早重试时间或执行租约到期 UTC 时间')
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime, comment='本轮检测完成或最终失败的 UTC 时间')
+    notice_id: Mapped[str | None] = mapped_column(String(32), comment='本轮异常消息的飞书去重标识')
+    notice_config: Mapped[str | None] = mapped_column(String(32), comment='生成异常消息时的群配置版本，防止改群后误投')
+    notice_due: Mapped[datetime | None] = mapped_column(DateTime, comment='下一次群通知尝试或租约截止的 UTC 时间')
+    notice_attempts: Mapped[int] = mapped_column(Integer, server_default=sql_text('0'), comment='本轮飞书群通知尝试次数')
+    notice_status: Mapped[str | None] = mapped_column(String(16), comment='群通知状态，待发送、已发送、失败或取消，空表示无需通知')
     claim: Mapped[str | None] = mapped_column(String(32), comment='当前领取标识，阻止过期任务覆盖新结果')
     __table_args__ = (
         UniqueConstraint('public_id', name='uk_svg_public_id'),
         UniqueConstraint('sender_id', 'idempotency_hash', name='uk_svg_sender_submission'),
+        Index('idx_svg_notice_due', 'notice_due', 'id'),
         Index('idx_svg_received', 'received_at', 'id'),
         Index('idx_svg_sender_received', 'sender_id', 'received_at'),
         Index('idx_svg_status_due', 'status', 'due_at'),

@@ -20,9 +20,10 @@ it('微信小程序菜单位于腾讯云管理上方，详情页归属对应菜�
     { name: '门店管理', pages: ['门店'] },
     { name: '微信小程序', pages: ['组件用量'] },
     { name: '腾讯云管理', pages: ['账号管理', '费用看板', '数据采集'] },
-    { name: '系统管理', pages: ['京东授权', 'SVG 检测', '管理设置', '系统信息'] },
+    { name: '系统管理', pages: ['京东授权', '管理设置', '系统信息'] },
   ]);
   for (const [path, parent, page] of [
+    ['/svg-inspections', '/ai-tools', '/svg-inspections'],
     ['/employees/123', '/organization-management', '/organization'],
     ['/sync/jobs/123', '/organization-management', '/sync'],
     ['/feishu-events/123', '/organization-management', '/feishu-events'],
@@ -38,7 +39,7 @@ it('第三方系统和 AI工具使用对应的嵌入页或浏览器入口页', (
   const { result } = renderHook(() => layout({}));
   const { menuData } = getMenuData(routes, undefined, undefined, result.current.menuDataRender);
   expect(menuData.find(group => group.name === '第三方系统')?.children?.map(page => page.name)).toEqual(['煲览全国', '万店齐发', '珠脑', '中转站']);
-  expect(menuData.find(group => group.name === 'AI工具')?.children?.map(page => page.name)).toEqual(['ChatGPT', 'Gemini', 'DeepSeek', 'Kimi', 'codex重置追踪']);
+  expect(menuData.find(group => group.name === 'AI工具')?.children?.map(page => page.name)).toEqual(['智商检测', 'ChatGPT', 'Gemini', 'DeepSeek', 'Kimi', 'codex重置追踪']);
   const genericLandingUrls = new Map([
     ['中转站', 'https://vibe-coding.top/home'],
     ['codex重置追踪', 'https://codex-resets.com/zh-CN'],

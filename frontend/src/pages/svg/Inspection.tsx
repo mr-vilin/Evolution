@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Image, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Descriptions, Image, Modal, Space, Spin, Tabs, Tag } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { ResourceState } from '../../components/ResourceState';
 import { formatTableTime } from '../../components/SyncPresentation';
@@ -16,6 +16,9 @@ const colors = { waiting: 'default', queued: 'processing', running: 'processing'
 export interface RecordItem {
   inspection_id: string;
   sender: string;
+  account: string | null;
+  checked_at: string | null;
+  notice_status: 'pending' | 'sent' | 'failed' | 'cancelled' | null;
   file_name: string;
   sent_at: string;
   received_at: string;
@@ -77,7 +80,7 @@ export function Inspection({ id, close, previous, next, reload }: Props) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (row && processing(row) && !detail.loading) {
+    if (row && (processing(row) || row.notice_status === 'pending') && !detail.loading) {
       const timer = setTimeout(detail.reload, 4000);
       return () => clearTimeout(timer);
     }
@@ -95,7 +98,7 @@ export function Inspection({ id, close, previous, next, reload }: Props) {
       setBusy(false);
     }
   }
-  return <Modal open centered width={1040} title={row?.file_name ?? '检测详情'} onCancel={close}
+  return <Modal open centered width={1040} title="检测详情" onCancel={close}
     footer={<Space wrap>
       <Button disabled={!previous} icon={<LeftOutlined />} onClick={previous}>上一张</Button>
       <Button disabled={!next} icon={<RightOutlined />} onClick={next}>下一张</Button>
@@ -104,21 +107,37 @@ export function Inspection({ id, close, previous, next, reload }: Props) {
     </Space>}>
     <ResourceState {...detail} loading={!row && detail.loading}>
       {row && <div className="svg-detail">
-        <Typography.Text type="secondary">{row.sender} · 发送于 {formatTableTime(row.sent_at)} · 接收于 {formatTableTime(row.received_at)}</Typography.Text>
-        <Tabs items={[
-          { key: 'preview', label: row.has_reference ? '画面对照' : '画面预览',
-            children: row.expired ? '文件已过期' : <div className="svg-images">
-              {row.has_preview ? <Picture name="待检画面" src={path + '/files/preview'} />
-                : <div className="svg-frame">{row.status === 'error' ? '暂无预览' : '正在生成预览…'}</div>}
-              {row.has_reference && <Picture name="参考图" src={path + '/files/reference'} />}
-            </div> },
-          { key: 'source', label: 'SVG 源码', children: row.expired ? '文件已过期' : <Source url={path + '/files/source'} /> },
-          { key: 'prompt', label: '检测提示词' + (row.prompt_version ? ' V' + row.prompt_version : ''),
-            children: <pre className="svg-source">{row.prompt || '尚未配置'}</pre> },
-        ]} />
-        <p><Result status={row.status} /> {row.reason || (row.status === 'waiting' ? '首次配置提示词后自动检测' : '-')}</p>
-        {row.issues.length > 0 && <ul>{row.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
-        <Typography.Text type="secondary">{row.model} · 收件编号 {row.inspection_id}</Typography.Text>
+        <div className="svg-inspection-layout">
+          <Tabs items={[
+            { key: 'preview', label: row.has_reference ? '画面对照' : '画面预览',
+              children: row.expired ? '文件已过期' : <div className="svg-images">
+                {row.has_preview ? <Picture name="待检画面" src={path + '/files/preview'} />
+                  : <div className="svg-frame">{row.status === 'error' ? '暂无预览' : '正在生成预览…'}</div>}
+                {row.has_reference && <Picture name="参考图" src={path + '/files/reference'} />}
+              </div> },
+            { key: 'source', label: 'SVG 源码', children: row.expired ? '文件已过期' : <Source url={path + '/files/source'} /> },
+            { key: 'prompt', label: '检测提示词' + (row.prompt_version ? ' V' + row.prompt_version : ''),
+              children: <pre className="svg-source">{row.prompt || '尚未配置'}</pre> },
+          ]} />
+          <Descriptions size="small" bordered column={1} items={[
+            { key: 'sender', label: '发送方', children: row.sender },
+            { key: 'account', label: '账号', children: row.account || '-' },
+            { key: 'sent', label: '发送时间', children: formatTableTime(row.sent_at) },
+            { key: 'checked', label: '检测时间', children: row.checked_at ? formatTableTime(row.checked_at) : '-' },
+            { key: 'status', label: '检测结果', children: <Result status={row.status} /> },
+            { key: 'alert', label: '飞书群通知', children: row.notice_status
+              ? { pending: '待发送', sent: '已发送', failed: '发送失败', cancelled: '已取消' }[row.notice_status] : '-' },
+            { key: 'report', label: '检测报告', children:
+              <div className="svg-detail-report">
+                {row.reason || (row.status === 'waiting' ? '首次配置提示词后自动检测' : '-')}
+                {row.issues.length > 0 && <ul>{row.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
+              </div> },
+            { key: 'file', label: '文件名', children: row.file_name },
+            { key: 'received', label: '接收时间', children: formatTableTime(row.received_at) },
+            { key: 'model', label: '检测模型', children: row.model },
+            { key: 'id', label: '收件编号', children: row.inspection_id },
+          ]} />
+        </div>
         {error && <Alert type="error" title={error} />}
       </div>}
     </ResourceState>

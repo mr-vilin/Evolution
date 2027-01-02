@@ -42,10 +42,10 @@ export const layout: RunTimeLayoutConfig = () => {
       const organization = items.filter(item => ['/organization', '/sync', '/feishu-events', '/logs', '/organization-config'].includes(item.path ?? '') || item.path?.startsWith('/employees/') || item.path?.startsWith('/sync/jobs/') || item.path?.startsWith('/feishu-events/'));
       const stores = items.filter(item => item.path === '/stores');
       const tencent = items.filter(item => item.path?.startsWith('/tencent/'));
-      const system = items.filter(item => ['/settings', '/system-info', '/jd/authorizations', '/svg-inspections'].includes(item.path ?? ''));
+      const system = items.filter(item => ['/settings', '/system-info', '/jd/authorizations'].includes(item.path ?? ''));
       const wechat = items.filter(item => item.path === '/wechat/miniprograms');
       const thirdParty = items.filter(item => item.path?.startsWith('/third-party/'));
-      const aiTools = items.filter(item => item.path?.startsWith('/ai-tools/'));
+      const aiTools = items.filter(item => item.path === '/svg-inspections' || item.path?.startsWith('/ai-tools/'));
       const examples = items.filter(item => item.path?.startsWith('/examples/'));
       const standards = items.filter(item => item.path?.startsWith('/ui-standards/'));
       return [
