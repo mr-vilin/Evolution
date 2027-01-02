@@ -12,15 +12,14 @@ const sample = { inspection_id: 'abc', sender: '海报系统', account: 'poster@
 
 afterEach(() => vi.unstubAllGlobals());
 
-function mount(list?: (page: number) => { data: unknown[]; meta: { total: number } }) {
+function mount(list?: (page: number) => { data: unknown[]; meta: { total: number } }, chatId: string | null = null) {
   const writes: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     const json = (data: unknown) => new Response(JSON.stringify({ data, meta: { total: 1 } }));
     if (init?.body) writes.push(JSON.parse(String(init.body)));
     if (path === root + '/senders') return json(init?.method === 'POST'
       ? { id: 1, name: '新系统', active: true, key: 'once-only-key' } : []);
-    if (path === root + '/feishu-group') return json({ version: '', chat_id: null, name: null });
-    if (path === root + '/feishu-groups') return json([{ name: '巡检群', chat_id: 'oc_123456' }]);
+    if (path === root + '/feishu-group') return json({ version: chatId ? 'v1' : '', chat_id: chatId, name: null });
     if (path === root + '/prompt') return json({ version: 1, text: '检查杯子' });
     if (path.endsWith('/files/source')) return new Response('<svg><text>hello</text></svg>');
     if (path === root + '/abc') return json(sample);
@@ -94,12 +93,31 @@ it('点击缩略图只打开看图器，没有详情信息', async () => {
   expect(screen.queryByText('SVG 源码')).toBeNull();
 });
 
-it('从机器人已加入的群选择接收群并保存', async () => {
+it('手填飞书群 ID，校验格式并去掉粘贴的首尾空格，不请求群列表', async () => {
   const { user, writes } = mount();
   await user.click(screen.getByText('配置飞书群'));
   await user.click(await screen.findByRole('switch'));
-  await user.click(await screen.findByRole('combobox', { name: '接收群聊' }));
-  await user.click(await screen.findByText('巡检群 · 123456'));
+  const input = await screen.findByRole('textbox', { name: '飞书群 ID' });
+  const save = screen.getByText('保存配置').closest('button');
+  expect(save).toBeDisabled();
+  await user.type(input, '群名称');
+  expect(input).toHaveAttribute('aria-invalid', 'true');
+  expect(save).toBeDisabled();
+  await user.clear(input);
+  await user.paste('  oc_123456  ');
+  expect(save).toBeEnabled();
+  expect(vi.mocked(fetch).mock.calls.some(([path]) => path === root + '/feishu-groups')).toBe(false);
   await user.click(screen.getByText('保存配置'));
   await waitFor(() => expect(writes).toEqual([{ version: '', chat_id: 'oc_123456' }]));
+});
+
+it('回显原群 ID，关闭通知时清空目标群', async () => {
+  const { user, writes } = mount(undefined, 'oc_old');
+  await user.click(screen.getByText('配置飞书群'));
+  expect(await screen.findByLabelText('飞书群 ID')).toHaveValue('oc_old');
+  expect(screen.getByText('保存配置').closest('button')).toBeDisabled();
+  await user.click(screen.getByRole('switch'));
+  expect(screen.queryByLabelText('飞书群 ID')).toBeNull();
+  await user.click(screen.getByText('保存配置'));
+  await waitFor(() => expect(writes).toEqual([{ version: 'v1', chat_id: null }]));
 });

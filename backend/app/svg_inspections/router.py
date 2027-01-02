@@ -142,15 +142,17 @@ def save_prompt(body: PromptInput, auth=Depends(require_admin_write), runtime=De
 
 class GroupInput(Input):
     version: str = Field(max_length=32)
-    chat_id: str | None = Field(max_length=128, min_length=1)
+    chat_id: str | None = Field(max_length=128, pattern=r'^oc_[a-zA-Z0-9_-]+$')
 
 
-def group_options(settings, runtime):
+def check_group(settings, runtime, chat_id):
     try:
         with notifications.bot(settings, runtime.sessions) as client:
-            return client.bot_groups()
+            joined = client.bot_in_chat(chat_id)
     except RuntimeError:
-        fail(503, 'FEISHU_GROUP_UNAVAILABLE', '群列表读取失败，请检查飞书机器人及群列表权限')
+        fail(503, 'FEISHU_GROUP_UNAVAILABLE', '无法核验飞书群，请检查群 ID 和登录应用的机器人权限后重试')
+    if not joined:
+        fail(422, 'INVALID_CHAT', '当前飞书登录应用的机器人未加入该群，请核对群 ID 或先邀请机器人入群')
 
 
 @admin.get(ADMIN + '/feishu-group')
@@ -159,27 +161,18 @@ def read_group(runtime=Depends(get_runtime)):
         return {'data': notifications.config(db), 'meta': {}}
 
 
-@admin.get(ADMIN + '/feishu-groups')
-def list_groups(runtime=Depends(get_runtime), settings=Depends(get_settings)):
-    groups = group_options(settings, runtime)
-    return {'data': [{'chat_id': key, 'name': name} for key, name in groups.items()], 'meta': {}}
-
-
 @admin.put(ADMIN + '/feishu-group')
 def set_group(body: GroupInput, auth=Depends(require_admin_write), runtime=Depends(get_runtime),
               settings=Depends(get_settings)):
-    name = None
     if body.chat_id:
-        name = group_options(settings, runtime).get(body.chat_id)
-        if not name:
-            fail(422, 'INVALID_CHAT', '请选择机器人已加入的飞书群')
+        check_group(settings, runtime, body.chat_id)
     try:
         with runtime.sessions.begin() as db:
             current = notifications.config(db, lock=True)
             if current['version'] != body.version:
                 fail(409, 'STALE_GROUP', '群配置已更新，请重新打开')
-            if current['chat_id'] != body.chat_id or current['name'] != name:
-                current = dict(chat_id=body.chat_id, name=name, version=secrets.token_hex(16))
+            if current['chat_id'] != body.chat_id:
+                current = dict(chat_id=body.chat_id, name=None, version=secrets.token_hex(16))
                 db.merge(SystemSetting(setting_key=notifications.CONFIG, value=json.dumps(current)))
                 audit(db, auth, 'feishu.configure', current['version'], enabled=bool(body.chat_id))
             return {'data': current, 'meta': {}}
